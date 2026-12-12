@@ -121,3 +121,10 @@ All headers live under [include/newton/](include/newton/).
 | [analysis](include/newton/analysis/) and [io](include/newton/io/) | Energy, work, momentum, center of mass, oscillation measurements and CSV export |
 
 For an unfamiliar force, `potentials::find_potential` samples a region and checks the reference point. Check `has_potential()` before using the result. A numerical test can miss behavior between samples, so the verdict only provides evidence within the chosen region and time window.
+
+
+# AI Usage
+
+I used Claude and Codex to help test ideas, write documentation and comments, help with writing code, debugging, and composing. The usage was directed at learning how to structure libraries (which honestly is not very different from what I already knew how to do), doing tests, writing scripts, Makefile, and getting the correct structures from problems. By using AI, I was able to implement everything that I wanted, while also being able to understand everything that is implemented. 
+
+AI is just a very good search tool, so I would verify the techniques with knwon methods, my course teachings, and John R. Taylor's Classical Mechanics. 
