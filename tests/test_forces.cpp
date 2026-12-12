@@ -1,25 +1,14 @@
-// tests/test_forces.cpp — every functor in newton::forces returns the
-// hand-computed vector for a chosen (t, r, v); sum() adds; quadratic drag at
-// v=0 is exactly the zero vector (no NaN from the singularity-free form).
-//
-// C++ note: expected results are always bound to a named `expected` local
-// before being handed to NT_CLOSE_VEC3, rather than written as an inline
-// Vec3{...} literal argument. NT_CLOSE_VEC3 is a 3-parameter macro (a, b,
-// tol); the preprocessor splits macro arguments on every top-level comma it
-// sees and does not understand braces as grouping, so an inline
-// `Vec3{1.0, 2.0, 3.0}` literal passed directly as one argument would be
-// misparsed as three. A named local sidesteps the issue entirely (see
-// NT_CHECK's own variadic fix in test_util.hpp for the other way to solve
-// this).
+// tests/test_forces.cpp — every functor in newton::forces returns the hand-computed vector for a
+// chosen (t, r, v); sum() adds; quadratic drag at v = 0 is exactly the zero vector (no NaN).
 #include <cmath>
 
 #include "test_util.hpp"
 #include <newton/newton.hpp>
 
-using namespace newton;  // test .cpp files may use-namespace; only headers may not (DESIGN.md rule 4)
+using namespace newton;
 
 int main() {
-    // --- UniformGravity: F = mass * g -----------------------------------
+    // UniformGravity: F = mass * g
     {
         forces::UniformGravity grav{2.0, Vec3{0.0, -10.0, 0.0}};
         const Vec3 F = grav(0.0, Vec3{}, Vec3{});
@@ -33,7 +22,7 @@ int main() {
         NT_CLOSE_VEC3(F2, expected_default, 1e-12);
     }
 
-    // --- PointGravity: F = -GM*mass*(r-center)/|r-center|^3 --------------
+    // PointGravity: F = -GM*mass*(r-center)/|r-center|^3
     {
         // GM=1, mass=1, center at origin, r=(2,0,0): |d|=2, F = -(2,0,0)/8 = (-0.25,0,0).
         forces::PointGravity pg{1.0, 1.0, Vec3{}, 0.0};
@@ -42,8 +31,7 @@ int main() {
         NT_CLOSE_VEC3(F, expected, 1e-12);
         NT_CHECK(F.x < 0.0);  // attractive: force points from r toward center
 
-        // Softening caps the force at short range instead of diverging: at
-        // r == center, denom = softening^3 > 0 (not the unsoftened 0/0).
+        // Softening caps the force at short range: at r == center, denom = softening^3 > 0.
         forces::PointGravity soft{1.0, 1.0, Vec3{}, 0.5};
         const Vec3 Fs = soft(0.0, Vec3{}, Vec3{});
         NT_CHECK(Fs == Vec3{});  // d=0 exactly -> numerator is the zero vector regardless of denom
@@ -56,7 +44,7 @@ int main() {
         NT_CHECK(!std::isnan(F0.x));
     }
 
-    // --- LinearDrag: F = -b v --------------------------------------------
+    // LinearDrag: F = -b v
     {
         forces::LinearDrag drag{0.5};
         const Vec3 v{3.0, -4.0, 0.0};
@@ -65,7 +53,7 @@ int main() {
         NT_CLOSE_VEC3(F, expected, 1e-12);
     }
 
-    // --- QuadraticDrag: F = -c |v| v, and exactly zero (no NaN) at v=0 ----
+    // QuadraticDrag: F = -c |v| v, and exactly zero (no NaN) at v=0
     {
         forces::QuadraticDrag drag{0.2};
         const Vec3 v{3.0, 4.0, 0.0};  // |v| = 5
@@ -79,14 +67,14 @@ int main() {
         NT_CHECK(!std::isnan(F_at_rest.x) && !std::isnan(F_at_rest.y) && !std::isnan(F_at_rest.z));
     }
 
-    // --- sphere-in-air coefficient factories ------------------------------
+    // sphere-in-air coefficient factories
     {
-        const double D = 0.07;  // 7 cm, Taylor's baseball
+        const double D = 0.07;  // 7 cm
         NT_CLOSE(forces::linear_drag_sphere_air(D), constants::sphere_air_beta * D, 1e-12);
         NT_CLOSE(forces::quadratic_drag_sphere_air(D), constants::sphere_air_gamma * D * D, 1e-12);
     }
 
-    // --- Spring: F = -k (|d| - L0) d_hat, d = r - anchor -------------------
+    // Spring: F = -k (|d| - L0) d_hat, d = r - anchor
     {
         // natural_length = 0 reduces exactly to F = -k r (the SHM case).
         forces::Spring spring{4.0, Vec3{}, 0.0};
@@ -109,7 +97,7 @@ int main() {
         NT_CHECK(!std::isnan(F3.x));
     }
 
-    // --- AnisotropicSpring: F = (-kx x, -ky y, -kz z) ----------------------
+    // AnisotropicSpring: F = (-kx x, -ky y, -kz z)
     {
         forces::AnisotropicSpring aspring{1.0, 2.0, 3.0};
         const Vec3 F = aspring(0.0, Vec3{2.0, 3.0, 4.0}, Vec3{});
@@ -125,7 +113,7 @@ int main() {
         NT_CLOSE_VEC3(iso_F, iso_ref_F, 1e-12);
     }
 
-    // --- SinusoidalDrive: F(t) = F0 cos(omega t + phase) dir ---------------
+    // SinusoidalDrive: F(t) = F0 cos(omega t + phase) dir
     {
         forces::SinusoidalDrive drive{2.0, 3.0, 0.0, Vec3{0.0, 1.0, 0.0}};
         const double t = 0.4;
@@ -140,35 +128,14 @@ int main() {
         NT_CLOSE_VEC3(F_at_zero, expected_at_zero, 1e-12);
     }
 
-    // --- ConstantForce: F = F, independent of t, r, v -----------------------
+    // ConstantForce: F = F, independent of t, r, v
     {
         forces::ConstantForce cf{Vec3{1.0, -2.0, 3.0}};
         const Vec3 F = cf(5.0, Vec3{9.0, 9.0, 9.0}, Vec3{1.0, 1.0, 1.0});
         NT_CLOSE_VEC3(F, cf.F, 1e-12);
     }
 
-    // --- MagneticForce: F = q v x B, always perpendicular to v -------------
-    {
-        forces::MagneticForce mag{1.0, Vec3{0.0, 0.0, 1.0}};
-        const Vec3 v{1.0, 0.0, 0.0};
-        const Vec3 F = mag(0.0, Vec3{}, v);
-        // x_hat x z_hat = -y_hat.
-        const Vec3 expected{0.0, -1.0, 0.0};
-        NT_CLOSE_VEC3(F, expected, 1e-12);
-        NT_CLOSE(dot(F, v), 0.0, 1e-12);  // does no work: F . v == 0 exactly
-    }
-
-    // --- LorentzForce: F = q (E + v x B) ------------------------------------
-    {
-        forces::LorentzForce lorentz{2.0, Vec3{1.0, 0.0, 0.0}, Vec3{0.0, 0.0, 1.0}};
-        const Vec3 v{0.0, 1.0, 0.0};
-        // v x B = (0,1,0)x(0,0,1) = (1,0,0). F = 2*((1,0,0)+(1,0,0)) = (4,0,0).
-        const Vec3 F = lorentz(0.0, Vec3{}, v);
-        const Vec3 expected{4.0, 0.0, 0.0};
-        NT_CLOSE_VEC3(F, expected, 1e-12);
-    }
-
-    // --- sum(): superposition of forces -------------------------------------
+    // sum(): superposition of forces
     {
         forces::UniformGravity grav{1.0, Vec3{0.0, -9.8, 0.0}};
         forces::LinearDrag drag{0.5};
@@ -185,8 +152,7 @@ int main() {
         const Vec3 got3 = three(0.0, Vec3{}, v);
         NT_CLOSE_VEC3(got3, expected3, 1e-12);
 
-        // Zero forces: the fold's explicit Vec3{} seed makes this well-formed,
-        // returning the zero force (compose.hpp's C++ note).
+        // Zero forces: sum() returns the zero force.
         auto none = forces::sum();
         NT_CHECK(none(0.0, Vec3{}, Vec3{}) == Vec3{});
     }

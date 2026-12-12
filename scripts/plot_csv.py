@@ -1,22 +1,15 @@
 #!/usr/bin/env python3
-"""scripts/plot_csv.py — quick-look plotting for newton's CSV output.
+"""scripts/plot_csv.py: quick-look plotting for newton's CSV output.
 
 Usage:
     python3 scripts/plot_csv.py build/foo.csv [xcol ycol...]
 
-With no column names given, the first CSV column is used as x and every
-other column is plotted against it. With column names given, the first
-extra argument is the x column and every argument after it is a y column,
-e.g.:
+With no column names, plot the remaining columns against the first column.
+When a "series" column is present and is not an axis, draw each series separately.
 
     python3 scripts/plot_csv.py build/projectile_drag.csv x y
-    python3 scripts/plot_csv.py build/energy_drift.csv t E_euler E_rk4
 
-Degrades gracefully if matplotlib isn't installed: prints the available
-column names (so you at least know what you *could* have plotted) and exits
-cleanly rather than raising an ImportError traceback. This is deliberately
-stdlib (csv, sys) + matplotlib and nothing else, matching the library's own
-"no dependencies beyond what's necessary" policy for build/tooling code.
+If matplotlib is not installed, prints the available column names and exits cleanly.
 """
 
 import csv
@@ -47,19 +40,17 @@ def main() -> int:
         print(f"{path}: no data to plot", file=sys.stderr)
         return 1
 
-    # One list of values per named column, in file order.
-    columns = {name: [row[i] for row in rows] for i, name in enumerate(header)}
+    if any(len(row) != len(header) for row in rows):
+        print(f"{path}: row length does not match the header", file=sys.stderr)
+        return 1
 
     if extra_cols:
         xcol, *ycols = extra_cols
     else:
-        # Default: first column is x, every remaining column is a y series
-        # (for a trajectory CSV that's t vs x,y,z,vx,vy,vz all at once — busy,
-        # but a reasonable "just show me something" default).
         xcol, ycols = header[0], header[1:]
 
     for name in [xcol, *ycols]:
-        if name not in columns:
+        if name not in header:
             print(f"error: no column named '{name}' in {path} (have: {', '.join(header)})", file=sys.stderr)
             return 1
     if not ycols:
@@ -74,10 +65,21 @@ def main() -> int:
         print(f"columns available in {path}: {', '.join(header)}")
         return 0
 
-    x = columns[xcol]
+    groups = {None: rows}
+    if "series" in header and "series" not in [xcol, *ycols]:
+        series_index = header.index("series")
+        groups = {}
+        for row in rows:
+            groups.setdefault(row[series_index], []).append(row)
+
     fig, ax = plt.subplots()
-    for name in ycols:
-        ax.plot(x, columns[name], label=name)
+    x_index = header.index(xcol)
+    for series, points in groups.items():
+        x = [row[x_index] for row in points]
+        for name in ycols:
+            y_index = header.index(name)
+            label = name if series is None else f"{name} (series {series:g})"
+            ax.plot(x, [row[y_index] for row in points], label=label)
     ax.set_xlabel(xcol)
     ax.set_ylabel(ycols[0] if len(ycols) == 1 else "value")
     ax.set_title(path)

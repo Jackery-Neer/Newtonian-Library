@@ -1,10 +1,8 @@
 #pragma once
 // newton/core/trajectory.hpp — the recorded output of a simulation.
 //
-// A Trajectory is just the sequence of States a simulation passed through,
-// plus the particle's mass (kept here so analysis functions — energy,
-// momentum — can be computed from the trajectory alone). Producers:
-// newton/simulate.hpp. Consumers: newton/analysis/*, newton/io/csv.hpp.
+// The sequence of States a simulation passed through, plus the particle's mass
+// so energy and momentum can be computed from the trajectory alone.
 
 #include <cstddef>
 #include <vector>

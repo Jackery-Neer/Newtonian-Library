@@ -1,16 +1,8 @@
 #pragma once
-// newton/analytic/projectile.hpp — vacuum projectile motion (Taylor §1.6).
+// newton/analytic/projectile.hpp — vacuum projectile motion.
 //
-// Physics: with gravity the only force, x and y decouple into two
-// independent 1D constant-acceleration problems (a_x = 0, a_y = -g), giving
-// the textbook parabola. This is the library's simplest validation oracle:
-// a degree-2 polynomial in t that RK4 and velocity Verlet must reproduce to
-// machine precision (see docs/research/numerical-integration.md §4.1(a) and
-// the analytic table in docs/research/taylor-ch1-7-map.md §8, row 2).
-//
-// C++ note: std::sin/std::cos are not constexpr in C++17, so every function
-// here is plain `inline` rather than `constexpr` — the same trade-off
-// core/vec3.hpp makes for norm() (see its C++ note).
+// With gravity the only force, x and y decouple into constant-acceleration problems
+// (a_x = 0, a_y = -g), giving the parabola: a degree-2 polynomial in t.
 
 #include <cmath>
 
@@ -19,8 +11,7 @@
 
 namespace newton::analytic {
 
-/// Horizontal range on level ground: R = v0² sin(2θ) / g (Taylor §1.6).
-/// Maximized at θ = 45° (pi/4 rad), where R = v0²/g — a handy sanity check.
+/// Horizontal range on level ground: R = v0² sin(2θ) / g. Maximal at θ = 45°, where R = v0²/g.
 /// @param v0    launch speed [m/s]
 /// @param theta launch angle above horizontal [rad]
 /// @param g     gravitational acceleration [m/s^2], defaults to Earth's
@@ -28,8 +19,7 @@ namespace newton::analytic {
     return v0 * v0 * std::sin(2.0 * theta) / g;
 }
 
-/// Apex (maximum) height above the launch point: h = v0² sin²θ / (2g)
-/// (Taylor §1.6).
+/// Apex height above the launch point: h = v0² sin²θ / (2g).
 /// @param v0    launch speed [m/s]
 /// @param theta launch angle above horizontal [rad]
 /// @param g     gravitational acceleration [m/s^2], defaults to Earth's
@@ -38,8 +28,7 @@ namespace newton::analytic {
     return v0 * v0 * s * s / (2.0 * g);
 }
 
-/// Total time of flight back to launch height: T = 2 v0 sinθ / g
-/// (Taylor §1.6).
+/// Time of flight back to launch height: T = 2 v0 sinθ / g.
 /// @param v0    launch speed [m/s]
 /// @param theta launch angle above horizontal [rad]
 /// @param g     gravitational acceleration [m/s^2], defaults to Earth's
@@ -48,9 +37,7 @@ namespace newton::analytic {
 }
 
 /// Position at time t, launched from the origin: x = v0 cosθ · t,
-/// y = v0 sinθ · t - ½ g t² (Taylor §1.6). z is always 0 — this is a planar
-/// trajectory embedded in R^3, matching the rest of the library's "2D
-/// problems just use z = 0" convention (see core/vec3.hpp).
+/// y = v0 sinθ · t - ½ g t². z is always 0 (planar trajectory).
 /// @param t     elapsed time since launch [s]
 /// @param v0    launch speed [m/s]
 /// @param theta launch angle above horizontal [rad]

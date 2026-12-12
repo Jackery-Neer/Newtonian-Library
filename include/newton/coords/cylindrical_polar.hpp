@@ -2,21 +2,10 @@
 // newton/coords/cylindrical_polar.hpp — cylindrical polar coordinates
 // (rho, phi, z) and the conversion into them from Cartesian.
 //
-// Physics: cylindrical polars are plane polars (Taylor §1.7) with the z axis
-// left alone (Taylor problems 1.47-1.49). rho is the distance from the z
-// AXIS, not from the origin (that is spherical r); phi is the angle around
-// the z axis, measured from +x toward +y; z is unchanged. This phi is the
-// same angle as the phi in spherical_polar.hpp, so converting between the
-// two systems never touches it.
-//
-// C++ note: CylindricalPolar is a plain aggregate, deliberately NOT a Vec3.
-// Vec3's API (+, dot, cross, norm) is Cartesian: adding two (rho, phi, z)
-// triples component by component gives a meaningless answer, so this type
-// offers no arithmetic at all. It is a label for a location. Do the math in
-// Vec3 and convert at the edges. The conversion back to Cartesian lives in
-// cartesian.hpp, the only coords header that sees every coordinate type.
-// This header includes nothing from coords/, so the coords headers can never
-// include each other in a circle.
+// Plane polars with the z axis left alone. rho is the distance from the z axis
+// (not from the origin); phi is the angle around z from +x toward +y; z is
+// unchanged. phi is the same angle as in spherical_polar.hpp.
+// This is a label for a location, not a Vec3: it has no arithmetic.
 
 #include <cmath>
 
@@ -32,15 +21,9 @@ struct CylindricalPolar {
 };
 
 /// Cartesian -> cylindrical: rho = sqrt(x^2 + y^2), phi = atan2(y, x), z = z.
-/// Physics: phi comes from std::atan2(y, x), not std::atan(y / x). The ratio
-/// y/x is the same for (1, 1) and (-1, -1), so atan alone cannot tell which
-/// quadrant the point is in (Taylor problem 1.42). atan2 sees the sign of
-/// each component and returns the correct angle in [-pi, pi]. On the z axis
-/// (x = y = 0) phi is undefined: atan2 still returns a finite angle (0 or
-/// ±pi, depending on the signs of the zeros), and every one of those converts
-/// back to the same point because rho = 0 multiplies it away.
-/// C++ note: std::hypot(x, y) is sqrt(x^2 + y^2) computed without
-/// overflowing when x^2 alone would exceed the largest double.
+/// phi uses atan2(y, x) rather than atan(y / x), which cannot tell (1, 1) from
+/// (-1, -1). On the z axis phi is undefined; atan2 returns a finite angle, and
+/// it converts back to the same point because rho = 0.
 /// @param v position [m]
 [[nodiscard]] inline CylindricalPolar to_cylindrical(const Vec3& v) {
     return {std::hypot(v.x, v.y), std::atan2(v.y, v.x), v.z};

@@ -1,15 +1,7 @@
-// tests/test_potentials.cpp — newton::potentials: is a force conservative
-// (Taylor §4.2-4.5), what is its potential energy, and what force does a
-// potential energy give?
-//
-// Every expected value comes from physics: closed forms (mgy, ½k r², -F·r,
-// -GMm/r, Morse, Yukawa, atan2 for the hole field), the exact energy of a
-// particle in a rotating uniform field, and hand-computed curls and loops.
-// Vectors are compared by norm, never component by component. Run with
-// `--table` to print the verdict table for the whole battery:
-//     ./build/tests/test_potentials --table
-#include "test_util.hpp"        // quotes: sits next to this file
-#include <newton/newton.hpp>    // angle brackets: reached via -I include
+// Check force classification and conversions between forces and potentials against exact solutions.
+// Run ./build/tests/test_potentials --table to see each verdict.
+#include "test_util.hpp"
+#include <newton/newton.hpp>
 #include <newton/potentials/conservative.hpp>
 #include <newton/potentials/force_from_potential.hpp>
 #include <newton/potentials/potential_from_force.hpp>
@@ -31,7 +23,8 @@ using newton::SimOptions;
 using newton::Trajectory;
 using newton::Vec3;
 using newton::constants::pi;
-using namespace newton::potentials;  // fine in a test .cpp; never in a header
+using newton_test::perpendicular_force;
+using namespace newton::potentials;
 
 namespace {
 
@@ -66,9 +59,7 @@ auto wire_field(const Vec3& p, const Vec3& d) {
     };
 }
 
-// --- the homework / battery fields (research-physics.md §4) ----------------------
-
-// Position-only fields, written with the SHORT signature Vec3(const Vec3&).
+// Position-only fields.
 const auto hole = [](const Vec3& r) {  // (-y, x, 0)/(x²+y²): curl-free off the z axis, ∮ = 2π around it
     const double s = r.x * r.x + r.y * r.y;
     return Vec3{-r.y / s, r.x / s, 0.0};
@@ -80,12 +71,12 @@ const auto classic = [](const Vec3& r) {  // (2xy + z³, x², 3xz²): the textbo
     return Vec3{2.0 * r.x * r.y + r.z * r.z * r.z, r.x * r.x, 3.0 * r.x * r.z * r.z};
 };
 const auto xy_yz_zx = [](const Vec3& r) { return Vec3{r.x * r.y, r.y * r.z, r.z * r.x}; };
-const auto x_times_r = [](const Vec3& r) { return r.x * r; };  // central but not spherically symmetric (§4.8)
+const auto x_times_r = [](const Vec3& r) { return r.x * r; };  // central but not spherically symmetric
 const auto thick_wire = [](const Vec3& r) {  // the hole field with its singularity smoothed over w = 1e-4 m
     const double s = r.x * r.x + r.y * r.y + 1e-8;
     return Vec3{-r.y / s, r.x / s, 0.0};
 };
-const auto coulomb2 = [](const Vec3& r) {  // kqQ = 2 (repulsive): U = 2/r
+const auto inverse_square = [](const Vec3& r) {  // Repulsion with U = 2/r.
     const double n = norm(r);
     return (2.0 / (n * n * n)) * r;
 };
@@ -113,14 +104,13 @@ const auto moving_support = [](double t, const Vec3& r) {  // -k(r - A cos(wt) x
     return -4.0 * (r - Vec3{0.5 * std::cos(3.0 * t), 0.0, 0.0});
 };
 const auto rotating_field = [](double t, const Vec3&) { return Vec3{std::cos(t), std::sin(t), 0.0}; };  // F0 = 1 N, w = 1 rad/s
-const auto decaying_coulomb = [](double t, const Vec3& r) {  // kqQ0 e^{-t/tau} r̂/r², kqQ0 = 1, tau = 2
+const auto decaying_repulsion = [](double t, const Vec3& r) {  // e^(-t/2) r̂/r²
     const double n = norm(r);
     return (std::exp(-t / 2.0) / (n * n * n)) * r;
 };
 const auto induced_swirl = [](double t, const Vec3& r) { return std::sin(t) * Vec3{-r.y, r.x, 0.0}; };
 
-// A battery row: name, expected verdict, expected velocity power, expected depends_on_time, and
-// how to run the classifier (a lambda so each row can pick its own box and its own force shape).
+// Each row pairs the expected verdict with a force and a region to probe.
 struct Row {
     const char* name;
     Verdict verdict;
@@ -148,7 +138,7 @@ int main(int argc, char** argv) {
     namespace analysis = newton::analysis;
     const Vec3 origin{};
 
-    // --- the deterministic generator ---------------------------------------------
+    // the deterministic generator
     {
         detail::Rng a(12345);
         std::mt19937_64 raw(12345);
@@ -167,7 +157,7 @@ int main(int argc, char** argv) {
         NT_CHECK(def() == 9981545732273789042ULL);
     }
 
-    // --- golden-ratio time slices: never "nice" instants ----------------------------
+    // golden-ratio time slices: never "nice" instants
     {
         CheckOptions o;
         o.t_min = 0.0;
@@ -183,7 +173,11 @@ int main(int argc, char** argv) {
         NT_CHECK(one.size() == 1 && one[0] == o.t_min);
     }
 
-    // --- probe_dependence for every library force (research-physics.md §4) -------------
+    const forces::ConstantForce push{{0, 0, 10}};
+    const auto no_drag = forces::sum(push, forces::LinearDrag{0.0});
+    const auto deflected = forces::sum(push, perpendicular_force);
+
+    // A zero drag coefficient removes velocity dependence even with a velocity argument.
     {
         auto probe = [](const auto& F) { return probe_dependence(F); };
         auto expect = [&](const Dependence& d, bool t, bool v) { return d.on_time == t && d.on_velocity == v; };
@@ -192,12 +186,12 @@ int main(int argc, char** argv) {
         NT_CHECK(expect(probe(forces::Spring{4.0}), false, false));
         NT_CHECK(expect(probe(forces::AnisotropicSpring{1, 2, 3}), false, false));
         NT_CHECK(expect(probe(forces::ConstantForce{{1, 2, 3}}), false, false));
-        NT_CHECK(expect(probe(forces::LorentzForce{2.0, {0, 0, 5}, {}}), false, false));  // B = 0: position-only in behaviour
-        NT_CHECK(expect(probe(forces::MagneticForce{1.0, {}}), false, false));            // B = 0: the zero force
+        NT_CHECK(expect(probe(no_drag), false, false));
+        NT_CHECK(expect(probe(forces::LinearDrag{0.0}), false, false));
         NT_CHECK(expect(probe(forces::LinearDrag{0.5}), false, true));
         NT_CHECK(expect(probe(forces::QuadraticDrag{0.5}), false, true));
-        NT_CHECK(expect(probe(forces::MagneticForce{}), false, true));
-        NT_CHECK(expect(probe(forces::LorentzForce{2.0, {0, 0, 5}, {0, 0, 1}}), false, true));
+        NT_CHECK(expect(probe(perpendicular_force), false, true));
+        NT_CHECK(expect(probe(deflected), false, true));
         NT_CHECK(expect(probe(forces::SinusoidalDrive{2.0, 3.0, 0.5}), true, false));
         NT_CHECK(expect(probe(forces::sum(forces::Spring{4.0}, forces::LinearDrag{0.4}, forces::SinusoidalDrive{2.0, 3.0})),
                         true, true));
@@ -208,7 +202,7 @@ int main(int argc, char** argv) {
         auto step100 = [](double t, const Vec3&) { return Vec3{t > 100.0 ? 1.0 : 0.0, 0.0, 0.0}; };
         NT_CHECK(probe(step5).on_time);
         NT_CHECK(!probe(step100).on_time);
-        // v/|v| is NaN at v = 0 (half the samples compare against v = 0): dependence is still found.
+        // v/|v| is undefined at rest. The second moving sample still detects dependence.
         auto unit_v = [](double, const Vec3&, const Vec3& v) { return -v / norm(v); };
         NT_CHECK(probe(unit_v).on_velocity);
         // A drag that only acts faster than 12 m/s: the cube corners (|v| up to 17) reach it.
@@ -216,7 +210,7 @@ int main(int argc, char** argv) {
         NT_CHECK(probe(fast_drag).on_velocity);
     }
 
-    // --- the verdict battery ---------------------------------------------------------------
+    // the verdict battery
     const CheckOptions hole_b = box({1, -1, -1}, {3, 1, 1});
     const CheckOptions lj_box = box({0.5, -1, -1}, {2.5, 1, 1});
     const VelocityPower NA = VelocityPower::NotApplicable;
@@ -234,22 +228,22 @@ int main(int argc, char** argv) {
         {"AnisotropicSpring{1,2,3}", C, NA, false, classify(forces::AnisotropicSpring{1, 2, 3})},
         {"SinusoidalDrive{2,3,0.5}", T, NA, true, classify(forces::SinusoidalDrive{2.0, 3.0, 0.5})},
         {"ConstantForce{1,2,3}", C, NA, false, classify(forces::ConstantForce{{1, 2, 3}})},
-        {"MagneticForce{1,(0,0,1)}", V, VelocityPower::NoWork, false, classify(forces::MagneticForce{})},
-        {"LorentzForce, B = 0", C, NA, false, classify(forces::LorentzForce{2.0, {0, 0, 5}, {}})},
-        {"LorentzForce, B != 0", V, VelocityPower::NoWork, false, classify(forces::LorentzForce{2.0, {0, 0, 5}, {0, 0, 1}})},
+        {"perpendicular force", V, VelocityPower::NoWork, false, classify(perpendicular_force)},
+        {"push + zero drag", C, NA, false, classify(no_drag)},
+        {"push + perpendicular force", V, VelocityPower::NoWork, false, classify(deflected)},
         {"sum(UniformGravity, Spring)", C, NA, false, classify(forces::sum(forces::UniformGravity{2.0}, forces::Spring{4.0}))},
         {"sum(UniformGravity, LinearDrag)", V, VelocityPower::Dissipative, false,
          classify(forces::sum(forces::UniformGravity{2.0}, forces::LinearDrag{0.5}))},
         {"sum(Spring, LinearDrag, Drive)", V, VelocityPower::Dissipative, true,
          classify(forces::sum(forces::Spring{4.0}, forces::LinearDrag{0.4}, forces::SinusoidalDrive{2.0, 3.0}))},
-        {"sum(Spring, MagneticForce)", V, VelocityPower::NoWork, false, classify(forces::sum(forces::Spring{4.0}, forces::MagneticForce{}))},
+        {"spring + perpendicular force", V, VelocityPower::NoWork, false, classify(forces::sum(forces::Spring{4.0}, perpendicular_force))},
         {"sum(UG, Spring{1e-9})", C, NA, false, classify(forces::sum(forces::UniformGravity{2.0}, forces::Spring{1e-9}))},
         {"(3y, 3x, 0)", C, NA, false, classify(ab_field(3.0, 3.0))},
         {"(3y, 1x, 0)", N, NA, false, classify(ab_field(3.0, 1.0))},
         {"(y, (1+1e-4)x, 0)", N, NA, false, classify(ab_field(1.0, 1.0 + 1e-4))},
         {"(2xy+z^3, x^2, 3xz^2)", C, NA, false, classify(classic)},
         {"(xy, yz, zx)", N, NA, false, classify(xy_yz_zx)},
-        {"Coulomb kqQ=2", C, NA, false, classify(coulomb2)},
+        {"inverse-square repulsion", C, NA, false, classify(inverse_square)},
         {"Yukawa k=a=1", C, NA, false, classify(yukawa)},
         {"Morse A=1 r0=1 S=.5", C, NA, false, classify(morse)},
         {"Lennard-Jones, box x in [.5,2.5]", C, NA, false, classify(lennard_jones, lj_box)},
@@ -260,12 +254,12 @@ int main(int argc, char** argv) {
         {"pulsing spring", T, NA, true, classify(pulsing_spring)},
         {"moving support", T, NA, true, classify(moving_support)},
         {"rotating uniform field", T, NA, true, classify(rotating_field)},
-        {"decaying Coulomb", T, NA, true, classify(decaying_coulomb)},
+        {"decaying repulsion", T, NA, true, classify(decaying_repulsion)},
         {"induced swirl sin(t)(-y,x,0)", N, NA, true, classify(induced_swirl)},
         {"hole + (1e6,0,0)", P, NA, false, classify([](const Vec3& r) { return hole(r) + Vec3{1e6, 0.0, 0.0}; })},
     };
     if (print_table) {
-        std::printf("%-34s %-26s %-12s %-9s %-10s %-9s %-9s %-7s %-6s %7s\n", "force", "verdict", "power", "max curl",
+        std::printf("%-34s %-26s %-14s %-9s %-10s %-9s %-9s %-7s %-6s %7s\n", "force", "verdict", "power", "max curl",
                     "loop ratio", "samples", "skipped", "unconf", "lskip", "ms");
     }
     for (const Row& row : rows) {
@@ -273,7 +267,7 @@ int main(int argc, char** argv) {
         const ConservativeReport rep = row.run();
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (print_table) {
-            std::printf("%-34s %-26s %-12s %-9.1e %-10.1e %-9d %-9d %-7d %-6d %7.2f\n", row.name, to_string(rep.verdict),
+            std::printf("%-34s %-26s %-14s %-9.1e %-10.1e %-9d %-9d %-7d %-6d %7.2f\n", row.name, to_string(rep.verdict),
                         to_string(rep.velocity_power), rep.max_relative_curl, rep.max_loop_ratio, rep.samples_tested,
                         rep.skipped_samples, rep.unconfirmed_curl_candidates, rep.loops_skipped, ms);
         }
@@ -288,22 +282,18 @@ int main(int argc, char** argv) {
         NT_CHECK(rep.is_conservative() == (row.verdict == C));
     }
 
-    // --- thick-wire vortex (w = 1e-4 m): physically nonconservative, caught by the curl OR the loops ----
-    // research-physics.md §4 row 20 expects PathDependent (the curl at (0.5,0,0) is only 4e-8). But 256
-    // random samples include a few with rho < 0.1 m, where the curl 2w²/(rho²+w²)² is large and REAL
-    // (confirmed at h/2), so with the default seed the classifier reports NonzeroCurl (relative curl
-    // 2.3e-6). Both verdicts mean "no potential"; see the report to the parent.
+    // For this vortex, curl_z = 2w²/(rho²+w²)² is concentrated near the axis.
+    // Either a local curl or circulation around the axis rules out a potential.
     {
         const ConservativeReport r = check_conservative(thick_wire);
         NT_CHECK(r.verdict == N || r.verdict == P);
         NT_CHECK(!r.has_potential());
         NT_CLOSE(newton::fields::circulation(thick_wire, origin, Vec3{0, 0, 1}, 0.5), 2.0 * pi * (1.0 - 4e-8), 1e-8);
-        // A box far from the axis sees a curl too weak to matter: conservative. (Close to the axis,
-        // e.g. x in [0.3, 3], the loops DO see the real circulation, ~2e-8 of |F||dr| > loop_tol.)
+        // Far from the axis the curl and circulation fall below the numerical tolerances.
         NT_CHECK(check_conservative(thick_wire, box({1.5, -1, -1}, {3.5, 1, 1})).verdict == C);
     }
 
-    // --- evidence in the report -----------------------------------------------------------------
+    // evidence in the report
     {
         const ConservativeReport r = check_conservative(hole);
         // The big square loop around the axis: ∮F·dr = 2π, ∮|F||dr| = 8 asinh(1) a / a  (|F| = 1/ρ on a square of half-side a)
@@ -324,7 +314,7 @@ int main(int argc, char** argv) {
         NT_CHECK(g.max_loop_ratio < 1e-8);
     }
 
-    // --- inconclusive: a force that is not finite --------------------------------------------------
+    // inconclusive: a force that is not finite
     {
         auto nan3 = [](double, const Vec3&, const Vec3&) { return Vec3{kNaN, kNaN, kNaN}; };
         const ConservativeReport a = check_conservative(nan3);
@@ -342,7 +332,7 @@ int main(int argc, char** argv) {
         NT_CHECK(c.loops_skipped > 0);
     }
 
-    // --- describe / to_string -----------------------------------------------------------------
+    // describe / to_string
     {
         NT_CHECK(std::string(to_string(Verdict::PathDependent)) == "path-dependent");
         NT_CHECK(std::string(to_string(VelocityPower::NoWork)) == "no work");
@@ -351,9 +341,9 @@ int main(int argc, char** argv) {
             NT_CHECK(d.size() > 40);
         }
         NT_CHECK(describe(check_conservative(forces::LinearDrag{0.5})).find("opposes v") != std::string::npos);
-        NT_CHECK(describe(check_conservative(forces::MagneticForce{})).find("no work") != std::string::npos);
+        NT_CHECK(describe(check_conservative(perpendicular_force)).find("no work") != std::string::npos);
         NT_CHECK(describe(check_conservative(induced_swirl)).find("path") != std::string::npos);
-        // §4.5: the rate is the PARTIAL derivative at fixed r, not dU/dt along the motion.
+        // the rate is the PARTIAL derivative at fixed r, not dU/dt along the motion.
         const std::string td = describe(check_conservative(pulsing_spring));
         NT_CHECK(td.find("partial U/partial t") != std::string::npos);
         NT_CHECK(td.find("dU/dt") == std::string::npos);
@@ -365,22 +355,22 @@ int main(int argc, char** argv) {
         NT_CHECK(describe(check_conservative(induced_swirl)).find("[t =") != std::string::npos);
     }
 
-    // --- potentials vs the textbook ----------------------------------------------------------------
+    // potentials vs the textbook
     {
         const double mg = 2.0 * newton::constants::g_earth;
         const auto g = find_potential(forces::UniformGravity{2.0});
         NT_CHECK(g.has_potential() && !g.reference_moved && g.r_ref_used == origin);
         const Vec3 a{1, 2, 3}, b{-1, -1, 0};
         NT_CLOSE(g.U(a), mg * a.y, 1e-12);                 // U = mgy, zero at y = 0
-        NT_CLOSE(g.U(a) - g.U(b), 58.8399, 1e-9);          // the research value 3·19.6133
+        NT_CLOSE(g.U(a) - g.U(b), 58.8399, 1e-9);          // 3·19.6133
         const auto sp = find_potential(forces::Spring{4.0});
         NT_CLOSE(sp.U(Vec3{1, 2, 2}), 2.0 * 9.0, 1e-12);   // ½k r² = 2 r²
         NT_CLOSE(sp.U(Vec3{1, 2, 2}) - sp.U(Vec3{0, 0, 1}), 16.0, 1e-12);
         const auto cf = find_potential(forces::ConstantForce{{1, 2, 3}});
         NT_CLOSE(cf.U(Vec3{1, 1, 1}), -6.0, 1e-12);        // U = -F·r
         NT_CLOSE(cf.U(Vec3{1, 1, 1}) - cf.U(origin), -6.0, 1e-12);
-        const auto lz = find_potential(forces::LorentzForce{2.0, {0, 0, 5}, {}});
-        NT_CLOSE(lz.U(Vec3{0, 0, 1}), -10.0, 1e-12);       // U = -qE·r
+        const auto push_U = find_potential(no_drag);
+        NT_CLOSE(push_U.U(Vec3{0, 0, 1}), -10.0, 1e-12);   // U = -10z
         // anchored spring: U = 2(d - 0.5)² up to a constant
         const auto as = find_potential(forces::Spring{4.0, {1, 0, 0}, 0.5}, box({-3, -3, -3}, {3, 3, 3}));
         NT_CHECK(as.has_potential());
@@ -442,9 +432,9 @@ int main(int argc, char** argv) {
         for (const Vec3& p : {Vec3{0, 2, 0}, Vec3{0.5, 0.5, 0.5}, Vec3{-1, 1, 2}}) {
             NT_CLOSE(y.U(p), -std::exp(-norm(p)) / norm(p), 1e-9);
         }
-        // Coulomb with the same recipe: U = 2/r.
-        const auto co = find_potential(coulomb2, big, Vec3{1, 0, 0}, 2.0);
-        NT_CLOSE(co.U(Vec3{1, 0, 0}) - co.U(Vec3{0, 0, 2}), 1.0, 1e-9);
+        // Inverse-square repulsion with U = 2/r.
+        const auto repulsion = find_potential(inverse_square, big, Vec3{1, 0, 0}, 2.0);
+        NT_CLOSE(repulsion.U(Vec3{1, 0, 0}) - repulsion.U(Vec3{0, 0, 2}), 1.0, 1e-9);
     }
     {
         // The hole field: PathDependent in [-1,1]^3, conservative with U = -atan2(y, x) in [1,3]x[-1,1]².
@@ -460,7 +450,7 @@ int main(int argc, char** argv) {
         NT_CLOSE(newton::fields::circulation(hole, origin, Vec3{0, 0, 1}, 0.5), 2.0 * pi, 1e-9);        // a loop around it
     }
 
-    // --- time-dependent potentials --------------------------------------------------------------------
+    // time-dependent potentials
     {
         const CheckOptions big = box({-10, -10, -10}, {10, 10, 10});
         // pulsing spring: U = 2(1 + ½ sin t)|r|²; at t = π/2, ΔU((1,0,0), 0) = 3 J
@@ -511,7 +501,7 @@ int main(int argc, char** argv) {
         NT_CHECK(max_abs(drift) > 1.0);
     }
 
-    // --- force_from_potential ---------------------------------------------------------------------------------
+    // force_from_potential
     {
         // U = 2|r|²  =>  F = -4 r
         auto spring_U = [](const Vec3& r) { return 2.0 * norm2(r); };
@@ -553,13 +543,13 @@ int main(int argc, char** argv) {
         NT_CHECK(check_conservative(Fp).verdict == T);
         NT_CHECK(check_conservative(Fp).depends_on_time);
         NT_CHECK(check_conservative(force_from_potential([](const Vec3& r) { return std::sin(r.x) * r.y + r.z * r.z * r.x; })).verdict == C);
-        // Kink pitfall: U = |x| overshoots by 7/6 at x = h (documented).
+        // At x = h the stencil crosses the kink in |x| and gives a slope of 7/6 instead of 1.
         auto vee = [](const Vec3& r) { return std::fabs(r.x); };
         const double h = 1e-4;
         NT_CLOSE(-force_from_potential(vee)(0.0, Vec3{h, 0, 0}, Vec3{}).x, 7.0 / 6.0, 1e-9);
     }
 
-    // --- round trips -----------------------------------------------------------------------------------------------
+    // round trips
     {
         // F -> U -> F
         const auto F = forces::sum(forces::UniformGravity{2.0}, forces::Spring{4.0});
@@ -578,7 +568,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // --- split helpers --------------------------------------------------------------------------------------------------
+    // split helpers
     {
         const auto gd = forces::sum(forces::UniformGravity{2.0}, forces::LinearDrag{0.5});
         const auto rest = velocity_independent_part(gd);
@@ -589,53 +579,51 @@ int main(int argc, char** argv) {
         const Vec3 v{3.0, -1.0, 2.0}, r{0.1, 0.2, 0.3};
         NT_CHECK(rel_err(rest(0.0, r, v) + moving(0.0, r, v), gd(0.0, r, v)) < 1e-14);  // the split is exact bookkeeping
         NT_CHECK(dot(moving(0.0, r, v), v) < 0.0);
-        // Lorentz: the magnetic part does no work; the rest part is a uniform E field with U = -qE·r
-        const forces::LorentzForce lf{2.0, {0, 0, 5}, {0, 0, 1}};
-        const ConservativeReport lm = check_conservative(velocity_dependent_part(lf));
-        NT_CHECK(lm.verdict == V && lm.velocity_power == VelocityPower::NoWork);
-        NT_CLOSE(dot(velocity_dependent_part(lf)(0.0, r, v), v), 0.0, 1e-13);
-        const auto lr = find_potential(velocity_independent_part(lf));
-        NT_CHECK(lr.has_potential());
-        NT_CLOSE(lr.U(Vec3{0, 0, 1}) - lr.U(origin), -10.0, 1e-10);
+        // Only the constant push does work, with potential U = -10z.
+        const auto turn = velocity_dependent_part(deflected);
+        const ConservativeReport report = check_conservative(turn);
+        NT_CHECK(report.verdict == V && report.velocity_power == VelocityPower::NoWork);
+        NT_CLOSE(dot(turn(0.0, r, v), v), 0.0, 1e-13);
+        const auto push_U = find_potential(velocity_independent_part(deflected));
+        NT_CHECK(push_U.has_potential());
+        NT_CLOSE(push_U.U(Vec3{0, 0, 1}) - push_U.U(origin), -10.0, 1e-10);
         // shapes other than Force work too: a (t, r) field is split into an equal rest part and a zero moving part
         const auto z = velocity_dependent_part(pulsing_spring);
         NT_CHECK(z(1.0, r, v) == Vec3{});
     }
 
-
-    // --- velocity power labels (audit 16) -----------------------------------------------------
+    // velocity power labels
     {
         auto power = [](const auto& f) { return check_conservative(f).velocity_power; };
         NT_CHECK(power(forces::LinearDrag{0.5}) == VelocityPower::Dissipative);
-        NT_CHECK(power(forces::MagneticForce{}) == VelocityPower::NoWork);
+        NT_CHECK(power(perpendicular_force) == VelocityPower::NoWork);
         // negative damping +b v: F_v·v > 0 everywhere, it FEEDS energy
         NT_CHECK(power([](double, const Vec3&, const Vec3& v) { return 0.3 * v; }) == VelocityPower::Feeding);
         NT_CHECK(power(forces::sum(forces::Spring{4.0}, [](double, const Vec3&, const Vec3& v) { return 0.3 * v; })) ==
                  VelocityPower::Feeding);
-        // Friction written -mu v/|v| is NaN at v = 0, so F_v = F(v) - F(0) has no usable cosine: DELIBERATELY
-        // Unknown (the label says "could not tell"); the zero-guarded form -mu normalized(v) is Dissipative.
+        // Friction written -mu v/|v| is NaN at v = 0, so F_v = F(v) - F(0) has no usable cosine:
+        // deliberately Unknown ("could not tell"); the zero-guarded -mu normalized(v) is Dissipative.
         NT_CHECK(power([](double, const Vec3&, const Vec3& v) { return -2.0 * v / norm(v); }) == VelocityPower::Unknown);
         NT_CHECK(power([](double, const Vec3&, const Vec3& v) { return -2.0 * normalized(v); }) == VelocityPower::Dissipative);
-        // both signs genuinely occur: -x v_x-direction drag flips sign with x
+        // F = x v supplies energy for x > 0 and dissipates it for x < 0.
         NT_CHECK(power([](double, const Vec3& r, const Vec3& v) { return r.x * v; }) == VelocityPower::Mixed);
-        // A magnetic part tiny against a huge E field: the subtraction's rounding noise hides the angle: Unknown, never a wrong label.
-        NT_CHECK(power(forces::LorentzForce{1.0, {1e9, 0, 0}, {0, 0, 1}}) == VelocityPower::Unknown);
-        NT_CHECK(power(forces::LorentzForce{1.0, {1e7, 3e6, 0}, {0, 0, 1}}) == VelocityPower::NoWork);
-        // wind drag -b(v - w): the label describes the velocity-dependent PART (-b v): Dissipative, although the
-        // true drag power -b(v - w)·v can be positive (research-physics.md §8(b)).
+        // Subtracting a large constant can obscure the angle between the residual force and v.
+        NT_CHECK(power(forces::sum(forces::ConstantForce{{1e9, 0, 0}}, perpendicular_force)) == VelocityPower::Unknown);
+        NT_CHECK(power(forces::sum(forces::ConstantForce{{1e7, 3e6, 0}}, perpendicular_force)) == VelocityPower::NoWork);
+        // Wind drag has a dissipative velocity-dependent part -b v, even when total power is positive.
         const Vec3 wind{3, 0, 0};
         auto wind_drag = [wind](double, const Vec3&, const Vec3& v) { return -0.5 * (v - wind); };
         NT_CHECK(power(wind_drag) == VelocityPower::Dissipative);
         NT_CHECK(dot(wind_drag(0.0, origin, Vec3{1, 0, 0}), Vec3{1, 0, 0}) > 0.0);
         const std::string d = describe(check_conservative(wind_drag));
-        NT_CHECK(d.find("velocity-dependent PART") != std::string::npos && d.find("wind") != std::string::npos);
-        NT_CHECK(describe(check_conservative(forces::MagneticForce{})).find("never changes the kinetic energy") != std::string::npos);
+        NT_CHECK(d.find("velocity-dependent part") != std::string::npos && d.find("wind") != std::string::npos);
+        NT_CHECK(describe(check_conservative(perpendicular_force)).find("never changes the kinetic energy") != std::string::npos);
         NT_CHECK(describe(check_conservative([](double, const Vec3&, const Vec3& v) { return 0.3 * v; })).find("supplies energy") != std::string::npos);
         NT_CHECK(std::string(to_string(VelocityPower::Feeding)) == "feeding");
         NT_CHECK(std::string(to_string(VelocityPower::Unknown)) == "unknown");
     }
 
-    // --- hole coverage (audit 12 B1): oblique lines, wire pairs, non-cubic boxes ---------------------
+    // hole coverage: oblique lines, wire pairs, non-cubic boxes
     {
         const Vec3 s2{1.0 / std::sqrt(2.0), 1.0 / std::sqrt(2.0), 0.0};
         const Vec3 s3{1.0 / std::sqrt(3.0), 1.0 / std::sqrt(3.0), 1.0 / std::sqrt(3.0)};
@@ -676,7 +664,7 @@ int main(int argc, char** argv) {
         NT_CHECK(miss_rate < 0.01);
     }
 
-    // --- coherent rounding noise is not a curl (audit 12 S4) ---------------------------------------------
+    // coherent rounding noise is not a curl
     {
         for (const double Cn : {1e8, 1e10}) {
             auto noisy = [Cn](const Vec3& r) {  // n(u) = ((u + C) - C) - u is 0 in exact arithmetic
@@ -684,10 +672,8 @@ int main(int argc, char** argv) {
                 return Vec3{-4.0 * r.x + n(r.y), -4.0 * r.y + n(r.z), -4.0 * r.z + n(r.x)};
             };
             const ConservativeReport r = check_conservative(noisy);
-            // This checks the local Stokes confirmation specifically. The
-            // evaluator is intentionally noisy, so a global loop may still
-            // report PathDependent; the documented noisy-evaluator limit
-            // applies there.
+            // Checks the local Stokes confirmation specifically; a global loop may still report
+            // PathDependent on this deliberately noisy evaluator.
             NT_CHECK(r.verdict != N);
             if (print_table) std::printf("noise C=%g: %s, unconfirmed %d\n", Cn, to_string(r.verdict), r.unconfirmed_curl_candidates);
         }
@@ -695,7 +681,7 @@ int main(int argc, char** argv) {
         NT_CHECK(check_conservative(ab_field(1.0, 1.0 + 1e-4)).verdict == N);
     }
 
-    // --- the step follows the box, not the origin (audit 13 S2, audit 12 S5) -------------------------------
+    // the step follows the box, not the origin
     {
         for (const double X : {1e2, 1e3, 1e4}) {
             const Vec3 c{X + 0.37, -0.21, 0.29};
@@ -735,7 +721,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // --- degenerate regions and notes (audit 12 N4) ------------------------------------------------------------
+    // degenerate regions and notes
     {
         const ConservativeReport flat = check_conservative(forces::Spring{4.0}, box({-1, -1, 0}, {1, 1, 0}));
         NT_CHECK(flat.verdict == Verdict::Inconclusive && flat.note[0] != '\0');
@@ -745,10 +731,8 @@ int main(int argc, char** argv) {
         const ConservativeReport nanr = check_conservative([](const Vec3&) { return Vec3{kNaN, 0.0, 0.0}; });
         NT_CHECK(nanr.verdict == Verdict::Inconclusive && nanr.note[0] != '\0');
 
-        // A caller may trade accuracy for cost, but cannot disable a whole
-        // evidence source and receive a false Conservative verdict. In
-        // particular, curl/loop checks only see F(t, r, 0), so disabling the
-        // dependence probe used to misclassify drag.
+        // Disabling the dependence probe must not yield a false Conservative verdict: the curl/loop
+        // checks only see F(t, r, 0), so a drag force would be missed.
         CheckOptions no_dependence;
         no_dependence.dependence_samples = 0;
         const ConservativeReport drag = check_conservative(forces::LinearDrag{0.5}, no_dependence);
@@ -764,9 +748,9 @@ int main(int argc, char** argv) {
         NT_CHECK(check_conservative(forces::LinearDrag{0.5}, no_velocity_span).verdict == Verdict::Inconclusive);
     }
 
-    // --- find_potential: path-independence validation, boxes, reference rules (audit 15) --------------------------
+    // find_potential: path-independence validation, boxes, reference rules
     {
-        // B1: U -> F -> U with U = -6/r singular at the default reference (origin): the numerical force is
+        // U -> F -> U with U = -6/r singular at the default reference (origin): the numerical force is
         // finite near the singularity but wrong there; the reference must be moved and ΔU correct.
         auto U0 = [](const Vec3& r) { return -6.0 / norm(r); };
         const auto F0 = force_from_potential(U0);
@@ -776,9 +760,9 @@ int main(int argc, char** argv) {
         const Vec3 p{0.7, 0.2, -0.4}, q{-0.3, 0.9, 0.5};
         NT_CLOSE(res.U(p) - res.U(q), U0(p) - U0(q), 1e-8);
         const Vec3 p2{1.0, 0.0, 0.0}, q2{0.0, 2.0, 0.0};
-        NT_CLOSE(res.U(p2) - res.U(q2), -3.0, 1e-8);  // research value ΔU((1,0,0),(0,2,0)) = -3 J... for GMm = 6
+        NT_CLOSE(res.U(p2) - res.U(q2), -3.0, 1e-8);  // ΔU((1,0,0),(0,2,0)) = -3 J for GMm = 6
 
-        // B2: detours never leave the box. A point mass at (0,0.95,0) ON the straight path, plus a singular
+        // detours never leave the box. A point mass at (0,0.95,0) ON the straight path, plus a singular
         // line {(x, 1.1, 0)} 0.1 m OUTSIDE the box: an unclamped detour waypoint (0,1.4,0) wraps the line (2π).
         const Vec3 c{0, 0.95, 0};
         auto Fm = [c](const Vec3& r) {
@@ -800,20 +784,20 @@ int main(int argc, char** argv) {
             NT_CLOSE(m.U(b), Uex(b), 1e-9);
         }
 
-        // B3: a caller's r_ref OUTSIDE the box is rejected (and never moved)
+        // a caller's r_ref OUTSIDE the box is rejected (and never moved)
         const auto out = find_potential(hole, hole_b, Vec3{-2, 0, 0});
         NT_CHECK(out.report.verdict == C);
         NT_CHECK(!out.reference_ok && !out.reference_moved && !out.has_potential());
         NT_CHECK(out.r_ref_used == Vec3{-2, 0, 0});
         NT_CHECK(out.note[0] != '\0' && describe(out).find("outside") != std::string::npos);
 
-        // B4: a time-dependent force singular at the default reference only at t_min = 0 (a charge at (0.3 t, 0, 0))
-        auto moving_charge = [](double t, const Vec3& r) {
+        // The moving source coincides with the default reference only at t_min = 0.
+        auto moving_source = [](double t, const Vec3& r) {
             const Vec3 d = r - Vec3{0.3 * t, 0, 0};
             const double n = norm(d);
             return (1.0 / (n * n * n)) * d;
         };
-        const auto mc = find_potential(moving_charge);
+        const auto mc = find_potential(moving_source);
         NT_CHECK(mc.report.verdict == T);
         NT_CHECK(mc.reference_ok);
         const Vec3 pp{-0.5, 0.4, 0.2};
@@ -822,7 +806,7 @@ int main(int argc, char** argv) {
         NT_CHECK(std::isfinite(mc.U(1.0, pp)));
     }
 
-    // --- force_from_potential: the centre (audit 13 S1, audit 15 S4) and the time-dependent round trip -------------
+    // force_from_potential: the centre and the time-dependent round trip
     {
         const Vec3 c{1000.0, 0, 0};
         auto Uc = [c](const Vec3& r) { return -1.0 / norm(r - c); };

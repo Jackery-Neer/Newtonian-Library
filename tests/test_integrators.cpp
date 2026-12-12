@@ -1,15 +1,11 @@
-// tests/test_integrators.cpp — the numerics contract every integrator and
-// the simulate() driver must satisfy, independent of any one force law:
-//   (a) constant-force exactness: Verlet & RK4 reproduce ½at² to ~1e-12 at
-//       any dt; Euler and semi-implicit Euler do NOT (their O(dt) offset,
-//       research numerical-integration.md §4.1(a));
-//   (b) SHM convergence order: halving dt should shrink the error by
-//       2^p, p = 1 (Euler, semi-implicit), 2 (Verlet), 4 (RK4);
-//   (c) SHM energy behaviour over 100 periods: Euler grows without bound,
-//       semi-implicit/Verlet stay bounded, RK4 decays negligibly;
-//   (d) simulate()'s time bookkeeping: the final sample's t equals t_end to
-//       1e-12 (research §7.2 — t = t0 + i*dt every iteration, never
-//       accumulated).
+// tests/test_integrators.cpp — properties every integrator and simulate() must have:
+//   (a) constant force: Verlet and RK4 reproduce ½at² to ~1e-12; Euler and semi-implicit Euler don't;
+//   (b) convergence order on SHM: p = 1 (Euler, semi-implicit), 2 (Verlet), 4 (RK4);
+//   (c) SHM energy over 100 periods: Euler grows, semi-implicit and Verlet stay bounded, RK4 decays negligibly;
+//   (d) simulate()'s last sample lands on t_end, with t = t0 + i*dt rather than accumulated;
+//   (e) a non-integral interval ends with one short final step;
+//   (f) invalid time options throw invalid_argument;
+//   (g) an impact exactly on a later step endpoint is detected.
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -23,11 +19,8 @@ using namespace newton;
 
 namespace {
 
-/// Runs simulate() on the pure SHM force (Spring with anchor at the origin,
-/// natural_length 0, k = m*omega0^2 collapses exactly to F = -k r — see
-/// forces/spring.hpp) and returns the max |x_numeric(t) - x_analytic(t)|
-/// over every recorded sample, per research §4.2's "error norm over the
-/// whole trajectory, not a single endpoint."
+/// Runs simulate() on the pure SHM force F = -k r (Spring at the origin, natural_length 0,
+/// k = m*omega0^2) and returns the max |x_numeric(t) - x_analytic(t)| over every recorded sample.
 double shm_max_error(Method method, double dt, double omega0, double T_end) {
     Particle p{1.0, Vec3{1.0, 0.0, 0.0}, Vec3{}};  // x0=1, v0=0, m=1
     forces::Spring spring{omega0 * omega0, Vec3{}, 0.0};
@@ -46,12 +39,8 @@ double shm_max_error(Method method, double dt, double omega0, double T_end) {
     return e;
 }
 
-/// Observed order p = log2(e(dt) / e(dt/2)) between the two smallest dt in a
-/// 5-level halving sequence starting at dt0 — using the finest pair keeps
-/// the estimate deep in the asymptotic (small-dt) regime, per research
-/// §4.2's warning that coarse dt hasn't converged to the leading-order
-/// behaviour yet (verified empirically for this exact setup: e.g. Euler's
-/// order estimate is 1.27 at the coarsest pair but 1.02 by the finest).
+/// Observed order p = log2(e(dt) / e(dt/2)) from the finest pair, dt0/8 and dt0/16. Coarse steps
+/// are not yet asymptotic (Euler's estimate is 1.27 at the coarsest pair, 1.02 at the finest).
 double observed_order(Method method, double omega0, double T_end, double dt0) {
     double e_prev = shm_max_error(method, dt0 / 8.0, omega0, T_end);
     double e_last = shm_max_error(method, dt0 / 16.0, omega0, T_end);
@@ -61,15 +50,8 @@ double observed_order(Method method, double omega0, double T_end, double dt0) {
 }  // namespace
 
 int main() {
-    // ======================================================================
-    // (a) Constant-force exactness (research §4.1(a)).
-    // ======================================================================
-    // a = F/m is the same vector at every step here, so the true motion is
-    // exactly r(t) = r0 + v0 t + 0.5 a t^2, v(t) = v0 + a t. Verlet and RK4
-    // must reproduce this to roundoff at ANY dt; Euler and semi-implicit
-    // Euler have a genuine O(dt) truncation error even for constant a (the
-    // ½dt² term is simply missing from their update equations), so they
-    // must NOT match to tight tolerance.
+    // (a) Constant force: the exact motion is r = r0 + v0 t + a t^2/2, v = v0 + a t. Verlet and RK4
+    // reproduce it to roundoff at any dt; Euler and semi-implicit Euler lack the a dt^2/2 term and don't.
     {
         const double mass = 2.0;
         const Vec3 F{3.0, -5.0, 7.0};
@@ -101,19 +83,12 @@ int main() {
         NT_CLOSE_VEC3(s_rk4.r, r_exact, 1e-12);
         NT_CLOSE_VEC3(s_rk4.v, v_exact, 1e-12);
 
-        // Forward Euler and semi-implicit Euler: NOT exact at this dt — the
-        // position error must be well above roundoff (it's O(dt) globally,
-        // and n=10 steps at dt=0.1 makes it easily visible).
+        // Euler and semi-implicit Euler: position error is O(dt), well above roundoff here.
         NT_CHECK(norm(s_euler.r - r_exact) > 1e-4);
         NT_CHECK(norm(s_semi.r - r_exact) > 1e-4);
     }
 
-    // ======================================================================
-    // (b) SHM convergence order (research §4.2 — "the most important test
-    // you will write"). Fix T_end = one period, halve dt, and check the
-    // observed order matches each method's documented global order to
-    // within +-0.2, per DESIGN.md.
-    // ======================================================================
+    // (b) SHM convergence order over one period: observed order within +-0.2 of each method's order.
     {
         const double omega0 = 1.0;
         const double T = 2.0 * constants::pi / omega0;
@@ -129,15 +104,8 @@ int main() {
         NT_CLOSE(p_rk4, 4.0, 0.2);
     }
 
-    // ======================================================================
-    // (c) Energy behaviour over 100 periods (research §2.0's summary table
-    // and §4.3). dt = T/1000 (comfortably inside the "high precision" band
-    // of research §3.1) so that the symplectic methods' bounded wobble
-    // (~k/2 and ~k^2/4, k = omega*dt) sits well under 1%, isolating the
-    // qualitative behaviour DESIGN.md asks for: Euler grows past 10%,
-    // semi-implicit/Verlet stay under 1% for the whole run, RK4's drift
-    // stays tiny throughout.
-    // ======================================================================
+    // (c) Energy over 100 periods with dt = T/1000. The symplectic methods' bounded wobble
+    // (~k/2 and ~k^2/4, k = omega*dt) is well under 1%.
     {
         const double omega0 = 1.0;
         const double T = 2.0 * constants::pi / omega0;
@@ -173,27 +141,19 @@ int main() {
             return m;
         };
 
-        // Forward Euler: unconditionally, exponentially divergent — the
-        // final relative energy is many multiples of the initial energy.
+        // Euler diverges exponentially.
         NT_CHECK(std::fabs(drift_euler.back()) > 0.10);
 
-        // Semi-implicit Euler and velocity Verlet: bounded oscillation,
-        // never trending — the whole trajectory's energy stays within 1%.
+        // Semi-implicit Euler and Verlet: bounded oscillation, within 1% throughout.
         NT_CHECK(max_abs(drift_semi) < 0.01);
         NT_CHECK(max_abs(drift_verlet) < 0.01);
 
-        // RK4: a real but minuscule monotone decay — "tiny" relative to the
-        // other three, several orders of magnitude below the 1% band above.
+        // RK4: a minuscule monotone decay, orders of magnitude below the 1% band.
         NT_CHECK(max_abs(drift_rk4) < 1e-6);
     }
 
-    // ======================================================================
-    // (d) simulate()'s time bookkeeping: t = t0 + n*dt exactly (to
-    // roundoff), never an accumulated t0 + dt + dt + ... (research §7.2).
-    // dt = 0.1 is not exactly representable in binary floating point, which
-    // is precisely the case that would expose accumulation drift if the
-    // driver got this wrong.
-    // ======================================================================
+    // (d) Time bookkeeping: t = t0 + n*dt, not accumulated. dt = 0.1 is inexact in binary, so
+    // accumulation would drift.
     {
         Particle p{1.0, Vec3{}, Vec3{1.0, 0.0, 0.0}};
         forces::ConstantForce zero_force{};  // F = 0: trivial motion, only the time axis matters here
@@ -209,11 +169,7 @@ int main() {
         }
     }
 
-    // ======================================================================
-    // (e) A non-integral interval keeps nominal dt steps and then takes one
-    // short final step, rather than rounding the count and ending at 0.8 or
-    // 1.2 when the requested end is 1.0.
-    // ======================================================================
+    // (e) A non-integral interval takes nominal dt steps, then one short final step ending exactly at t_end.
     {
         const auto zero_force = [](double, const Vec3&, const Vec3&) { return Vec3{}; };
         const Particle p{1.0, Vec3{}, Vec3{1.0, 0.0, 0.0}};
@@ -230,10 +186,7 @@ int main() {
         NT_CLOSE(traj.back().r.x, opt.t_end - opt.t0, 1e-12);
     }
 
-    // ======================================================================
-    // (f) Invalid time options fail at the API boundary with an explanatory
-    // invalid_argument, not later during vector reservation.
-    // ======================================================================
+    // (f) Invalid time options throw invalid_argument with an explanatory message.
     {
         const auto zero_force = [](double, const Vec3&, const Vec3&) { return Vec3{}; };
         const auto clear_invalid_argument = [](auto&& run, const char* expected_text) {
@@ -266,11 +219,7 @@ int main() {
         NT_CHECK(clear_invalid_argument([&] { (void)simulate(Particle{}, zero_force, nonfinite_start); }, "finite"));
     }
 
-    // ======================================================================
-    // (g) An impact that lies exactly on a later step endpoint is still an
-    // event.  The projectile begins on y = 0, so this also proves that the
-    // initial zero is not treated as an immediate impact.
-    // ======================================================================
+    // (g) An impact exactly on a later step endpoint is still an event; the initial y = 0 is not one.
     {
         const auto gravity = [](double, const Vec3&, const Vec3&) { return Vec3{0.0, -1.0, 0.0}; };
         const Particle p{1.0, Vec3{}, Vec3{0.0, 1.0, 0.0}};

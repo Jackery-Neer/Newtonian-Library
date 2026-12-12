@@ -1,28 +1,19 @@
-// tests/test_analysis.cpp — newton::analysis checked against SYNTHETIC data
-// built directly from closed-form formulas (not simulate() output): this
-// file asks "if the analysis functions are handed exact physics, do they
-// report exact physics back?" — isolating the analysis module's own
-// correctness from any integrator error. (test_numeric_vs_analytic.cpp is
-// the file that mixes analysis functions with real simulate() trajectories.)
+// Check analysis on exact samples, then test the energy balance of simulated trajectories.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 #include "test_util.hpp"
 #include <newton/newton.hpp>
 
 using namespace newton;
+using newton_test::perpendicular_force;
 
 int main() {
-    // ======================================================================
-    // energy_drift() on exact SHM data ~= 0 everywhere: sample
-    // analytic::SHM::x(t)/v(t) directly into a Trajectory (no integrator
-    // involved at all), then check the spring-potential energy computed from
-    // those exact samples is constant to floating-point precision — SHM is
-    // conservative, so this is really testing kinetic_energy()/
-    // total_energy()/energy_drift()'s own arithmetic, not any integrator.
-    // ======================================================================
+    // energy_drift() on exact SHM samples is ~0 (SHM is conservative); also checks the
+    // kinetic_energy()/total_energy() arithmetic, with no integrator involved.
     {
         const double mass = 2.0;
         const double omega0 = 1.7;
@@ -46,19 +37,15 @@ int main() {
             NT_CLOSE(d, 0.0, 1e-9);  // exact analytic samples: only trig-evaluation roundoff
         }
 
-        // kinetic_energy() and total_energy() agree with the closed-form
-        // energy() at t=0, where U(x0) = 1/2 k x0^2 = 1/2 m omega0^2 x0^2.
+        // kinetic_energy() and total_energy() agree with the closed-form energy() at t=0, where
+        // U(x0) = 1/2 k x0^2.
         const double T0 = analysis::kinetic_energy(mass, traj.front().v);
         const double E0 = analysis::total_energy(mass, traj.front(), U);
         NT_CLOSE(T0, 0.5 * mass * shm.v0 * shm.v0, 1e-12);
         NT_CLOSE(E0, shm.energy(mass), 1e-9);
     }
 
-    // ======================================================================
-    // find_peaks() and measure_period() on synthetic x(t) = cos(omega t)
-    // data, sampled finely — no simulate() involved, so this isolates the
-    // peak-finding / zero-crossing logic itself.
-    // ======================================================================
+    // find_peaks() and measure_period() on synthetic x(t) = cos(omega t), sampled finely.
     {
         const double omega = 2.3;
         const double T = 2.0 * constants::pi / omega;
@@ -72,16 +59,14 @@ int main() {
             traj.states.push_back(State{Vec3{std::cos(omega * t), 0.0, 0.0}, Vec3{}, t});
         }
 
-        // Peaks of cos(omega t) occur at t = n*T, x = 1.0. The very first
-        // (t=0) and very last (t=5T) samples sit at the array's edges, where
-        // find_peaks()'s 3-point comparison can't see both neighbours (see
-        // oscillation.hpp), so only the interior peaks at T, 2T, 3T, 4T are
-        // guaranteed to be found.
+        // Peaks of cos(omega t) are at t = n*T, x = 1. The first and last samples sit at the array
+        // edges, where the 3-point comparison can't see both neighbours, so only interior peaks
+        // (T, 2T, 3T, 4T) are guaranteed.
         const analysis::PeakList peaks = analysis::find_peaks(traj);
         NT_CHECK(peaks.t.size() >= 3);  // at least T, 2T, 3T should all be interior
         for (std::size_t i = 0; i < peaks.t.size(); ++i) {
             NT_CLOSE(peaks.x[i], 1.0, 1e-6);
-            // Every found peak time should land close to an integer multiple of T.
+            // Every found peak time lands close to an integer multiple of T.
             const double n_est = std::round(peaks.t[i] / T);
             NT_CLOSE(peaks.t[i], n_est * T, 1e-3 * T);
         }
@@ -90,26 +75,18 @@ int main() {
             NT_CLOSE(peaks.t[i] - peaks.t[i - 1], T, 1e-3 * T);
         }
 
-        // measure_period(): mean spacing of upward zero crossings should
-        // recover T to interpolation accuracy, far tighter than the
-        // find_peaks() tolerance above since it averages over many crossings.
+        // measure_period(): mean spacing of upward zero crossings recovers T; tighter than the
+        // find_peaks() tolerance because it averages over many crossings.
         const double period_measured = analysis::measure_period(traj);
         NT_CLOSE(period_measured, T, 1e-4 * T);
 
-        // measure_amplitude(): with x(t) = cos(omega t), the max |x| after
-        // any t_start is exactly 1.0 (there's always another peak ahead
-        // within the sampled window).
+        // measure_amplitude(): max |x| after any t_start is exactly 1.0.
         const double amp = analysis::measure_amplitude(traj, 0.0);
         NT_CLOSE(amp, 1.0, 1e-6);
     }
 
-    // ======================================================================
-    // angular_momentum() of uniform circular motion is constant in time:
-    // r(t) = R(cos wt, sin wt, 0), v(t) = R w(-sin wt, cos wt, 0), built
-    // directly from the parametric formula (no central-force simulation
-    // needed to make the point) — L = m r x v = m R^2 w z_hat at every t,
-    // Taylor §3.4's textbook example of angular momentum for circular orbits.
-    // ======================================================================
+    // angular_momentum() of uniform circular motion r = R(cos wt, sin wt, 0), v = R w(-sin wt,
+    // cos wt, 0) is constant: L = m r x v = m R^2 w z_hat.
     {
         const double mass = 3.0;
         const double R = 2.0;
@@ -124,12 +101,8 @@ int main() {
             NT_CLOSE_VEC3(L, L_expected, 1e-9);
         }
 
-        // angular_momentum() about a point other than the origin is NOT
-        // conserved for this (non-central-about-that-point) motion in
-        // general — sanity check that "about" actually shifts the reference
-        // point rather than being silently ignored: about = the circle's own
-        // center (origin) reproduces L_expected exactly (explicit vs default
-        // argument agree), while about = a point ON the circle changes it.
+        // `about` shifts the reference point: about = the circle's centre reproduces L_expected,
+        // while about = a point on the circle changes it.
         const State s0{Vec3{R, 0.0, 0.0}, Vec3{0.0, R * w, 0.0}, 0.0};
         const Vec3 L_about_origin = analysis::angular_momentum(mass, s0, Vec3{});
         NT_CLOSE_VEC3(L_about_origin, L_expected, 1e-9);
@@ -137,10 +110,7 @@ int main() {
         NT_CHECK(norm(L_about_edge) < norm(L_expected));  // r - about = 0 here: L collapses toward zero
     }
 
-    // ======================================================================
-    // center_of_mass() and total_momentum(): a two-particle sanity check,
-    // independent of the oscillator/circular-motion fixtures above.
-    // ======================================================================
+    // center_of_mass() and total_momentum() for two particles.
     {
         std::vector<Particle> particles;
         particles.push_back(Particle{1.0, Vec3{0.0, 0.0, 0.0}, Vec3{1.0, 0.0, 0.0}});
@@ -154,24 +124,18 @@ int main() {
         const Vec3 P_expected{-2.0, 0.0, 0.0};
         NT_CLOSE_VEC3(P, P_expected, 1e-12);
 
-        // Empty / massless input is zero-guarded, not NaN (mirrors
-        // Vec3::normalized()'s zero-guard convention).
+        // Empty / massless input gives zero, not NaN.
         const Vec3 com_empty = analysis::center_of_mass({});
         NT_CHECK(com_empty == Vec3{});
         NT_CHECK(!std::isnan(com_empty.x));
     }
 
-    // ======================================================================
-    // Energy bookkeeping with non-conservative and time-dependent pieces
-    // (Taylor §4.1 work and power, §4.2 dE = W_nc, §4.5 dU/dt): U(t, r)
-    // dispatch, power(), work_done(), energy_balance(). Expected values are
-    // closed forms from the damped oscillator (§5.4), the linear-drag
-    // projectile (§2.2) and the rotating uniform field, not from this code.
-    // ======================================================================
+    // Energy bookkeeping with non-conservative and time-dependent pieces: U(t, r) dispatch,
+    // power(), work_done(), energy_balance(). Expected values are closed forms (damped
+    // oscillator, linear-drag projectile, rotating uniform field).
     {
-        // NaN-aware: std::max(m, NaN) silently DROPS the NaN, so an all-NaN
-        // ledger would read 0 ("balanced"). Any NaN makes the result NaN, and
-        // NaN < tol is false, so such a ledger fails every `max_abs(R) < tol`.
+        // NaN-aware: std::max(m, NaN) drops the NaN, so an all-NaN ledger would read 0. Any NaN
+        // makes the result NaN, which fails every `max_abs(R) < tol`.
         const auto max_abs = [](const std::vector<double>& v) {
             double m = 0.0;
             for (double x : v) {
@@ -181,7 +145,7 @@ int main() {
             return m;
         };
 
-        // --- U(t, r) dispatch in total_energy / energy_drift ---------------
+        // U(t, r) dispatch in total_energy / energy_drift
         {
             auto U_static = [](const Vec3& r) { return 3.0 * r.x; };
             auto U_timed = [](double t, const Vec3& r) { return 3.0 * r.x + 5.0 * t; };
@@ -202,11 +166,10 @@ int main() {
             }
         }
 
-        // --- power(): F . v -------------------------------------------------
+        // power(): F . v
         {
             const State s{Vec3{1.0, 2.0, 3.0}, Vec3{0.3, -1.2, 0.7}, 0.0};
-            const forces::MagneticForce mag{2.0, Vec3{0.4, -0.5, 1.5}};
-            NT_CLOSE(analysis::power(mag, s), 0.0, 1e-15);  // v x B is perpendicular to v
+            NT_CLOSE(analysis::power(perpendicular_force, s), 0.0, 1e-15);
             const double b = 0.4;
             NT_CLOSE(analysis::power(forces::LinearDrag{b}, s), -b * norm2(s.v), 1e-14);
             // A force along v: P = |F||v|.
@@ -214,12 +177,11 @@ int main() {
             NT_CLOSE(analysis::power(push, s), 2.0 * norm2(s.v), 1e-14);
         }
 
-        // --- cumulative integrator: exactness, edge cases, odd/even counts --
+        // cumulative integrator: exactness, edge cases, odd/even counts
         {
-            // Power P(t) = t^2 via F = (t^2,0,0), v = (1,0,0). The Simpson
-            // pair and the parabola-based odd interval are both exact for a
-            // quadratic, even on NON-uniform times, so W = t^3/3 for every
-            // sample count from 3 up (even and odd alike).
+            // P(t) = t^2 via F = (t^2,0,0), v = (1,0,0). The Simpson pair and the parabola-based
+            // odd interval are exact for a quadratic even on non-uniform times: W = t^3/3 for every
+            // sample count from 3 up.
             const auto F2 = [](double t, const Vec3&, const Vec3&) { return Vec3{t * t, 0.0, 0.0}; };
             const double times[] = {0.0, 0.3, 0.5, 1.1, 1.2, 2.0, 2.9, 3.0};
             for (std::size_t n = 3; n <= 8; ++n) {
@@ -234,8 +196,8 @@ int main() {
                     NT_CLOSE(W[i], times[i] * times[i] * times[i] / 3.0, 1e-13);
                 }
             }
-            // Uniform spacing, P = t^3: Simpson's rule is exact for cubics at
-            // the even indices (W = t^4/4), for 6 (even) and 7 (odd) samples.
+            // Uniform spacing, P = t^3: Simpson is exact for cubics at even indices (W = t^4/4),
+            // for 6 and 7 samples.
             const auto F3 = [](double t, const Vec3&, const Vec3&) { return Vec3{t * t * t, 0.0, 0.0}; };
             for (std::size_t n : {std::size_t{6}, std::size_t{7}}) {
                 Trajectory traj;
@@ -265,11 +227,9 @@ int main() {
             NT_CHECK(analysis::energy_balance(none, analysis::spring_U(1.0), F2).empty());
         }
 
-        // --- damped oscillator, research-physics §8(c) item 1 ---------------
-        // m = 1, k = 4, b = 0.4 (beta = 0.2, omega0 = 2), x0 = 1, v0 = 0,
-        // E0 = 2 J, W_drag(t) = E(t) - E0 exactly. RK4 at dt = 1e-3, every
-        // step recorded. Measured max error (even and odd samples) 2e-12;
-        // tolerances below leave ~50x margin.
+        // Damped oscillator: m = 1, k = 4, b = 0.4 (beta = 0.2, omega0 = 2), x0 = 1, v0 = 0,
+        // E0 = 2 J, W_drag(t) = E(t) - E0 exactly. RK4 at dt = 1e-3, every step recorded;
+        // measured max error 2e-12, tolerances leave ~50x margin.
         const analytic::DampedOscillator damped{2.0, 0.2, 1.0, 0.0};
         const double k_spring = 4.0;
         const double b_drag = 0.4;
@@ -329,7 +289,7 @@ int main() {
                      (damped_E(10.0) - 2.0) / 2.0, 1e-9);
         }
 
-        // --- 4th-order convergence: halving dt divides the W error by ~16 ---
+        // 4th-order convergence: halving dt divides the W error by ~16
         {
             const double e1 = damped_W_err(8e-3, 1);
             const double e2 = damped_W_err(4e-3, 1);
@@ -341,9 +301,8 @@ int main() {
             NT_CHECK(r23 > 12.0 && r23 < 20.0);
         }
 
-        // --- record_every that does not divide n ---------------------------
-        // dt = 0.01, n = 1000, stride 7: samples 0, 7, ..., 994, then the
-        // forced last sample at step 1000 (a gap of 6 steps, not 7).
+        // record_every that does not divide n: dt = 0.01, n = 1000, stride 7 gives samples 0, 7,
+        // ..., 994, then a forced last sample at step 1000 (gap of 6 steps, not 7).
         {
             SimOptions opt;
             opt.t_end = 10.0;
@@ -363,8 +322,7 @@ int main() {
             NT_CHECK(max_abs(analysis::energy_balance(traj, analysis::spring_U(k_spring), drag)) < 1e-4);  // measured 2.5e-5
         }
 
-        // --- linear-drag projectile, research-physics §8(c) item 2 ----------
-        // m = 1, b = 0.5, 20 m/s at 45 deg, U = m g y, y0 = 0, E0 = 200 J.
+        // Linear-drag projectile: m = 1, b = 0.5, 20 m/s at 45 deg, U = m g y, y0 = 0, E0 = 200 J.
         {
             const double c45 = 20.0 / std::sqrt(2.0);
             const Particle ball{1.0, Vec3{}, Vec3{c45, c45, 0.0}};
@@ -395,10 +353,9 @@ int main() {
             NT_CHECK(max_abs(analysis::energy_balance(hit, Ugrav, air)) < 1e-9);
         }
 
-        // --- time-dependent U: rotating uniform field ----------------------
-        // F = (cos t, sin t, 0), m = 1, from rest at the origin, gauge
-        // U(t, r) = -F(t) . r. Then E(t) = 2 - 2 cos t - t sin t (§3.3 A),
-        // and E(t) - E(0) = integral of dU/dt, with NO non-conservative force.
+        // Time-dependent U: rotating uniform field F = (cos t, sin t, 0), m = 1, from rest at the
+        // origin, gauge U(t, r) = -F(t) . r. Then E(t) = 2 - 2 cos t - t sin t, and
+        // E(t) - E(0) = integral of dU/dt with no non-conservative force.
         {
             const auto F_rot = [](double t, const Vec3&, const Vec3&) {
                 return Vec3{std::cos(t), std::sin(t), 0.0};
@@ -437,11 +394,9 @@ int main() {
             NT_CHECK(max_abs(analysis::energy_balance(traj, U_frozen, zero_force)) > 0.1);
         }
 
-        // --- B1: dU/dt step must follow U's time scale, not the run ---------
-        // A driven spring written as U(t, r) = 1/2 k x^2 - F0 cos(w t) x,
-        // drive period 1 s, simulated with exactly -dU/dx, so the true
-        // ledger is 0. A step tied to |t| or the run length (1e-4 * 1000 s =
-        // 0.1 s = a tenth of the period) gave 6e-3 to 4e-2 here.
+        // dU/dt step must follow U's time scale, not the run length: driven spring
+        // U(t, r) = 1/2 k x^2 - F0 cos(w t) x, drive period 1 s, simulated with exactly -dU/dx, so
+        // the true ledger is 0. A step tied to |t| or the run length (0.1 s) gave 6e-3 to 4e-2.
         {
             const double k = 4.0, F0 = 1.0, w = 2.0 * constants::pi;
             const auto U = [=](double t, const Vec3& r) { return 0.5 * k * r.x * r.x - F0 * std::cos(w * t) * r.x; };
@@ -456,16 +411,14 @@ int main() {
                 opt.t_end = c[0] + c[1];
                 opt.dt = 1e-3;
                 const Trajectory traj = simulate(Particle{1.0, Vec3{0.5, 0.0, 0.0}, Vec3{}}, F, opt);
-                // Measured <= 4e-10 for all three (was 5.8e-3, 5.9e-3, 4.3e-2).
+                // Measured <= 4e-10 for all three.
                 NT_CHECK(max_abs(analysis::energy_balance(traj, U, zero)) < 1e-8);
             }
         }
 
-        // --- B1a: large absolute timestamps must not enlarge dU/dt ---------
-        // A particle held still under U(t) = sin(t) has delta E = integral
-        // dU/dt exactly. The 10 ms sample gap is the relevant scale even
-        // when the run starts at t = 1e9 s: a step proportional to |t| made
-        // this ledger read almost 1 instead of 0.
+        // Large absolute timestamps must not enlarge dU/dt: a particle held still under U(t) = sin(t)
+        // has delta E = integral dU/dt exactly. The 10 ms sample gap is the relevant scale even when
+        // the run starts at t = 1e9 s.
         {
             Trajectory shifted_clock;
             shifted_clock.mass = 1.0;
@@ -480,13 +433,10 @@ int main() {
             NT_CHECK(max_abs(analysis::energy_balance(shifted_clock, U, zero)) < 1e-8);
         }
 
-        // --- B2: simulate_until landing on a step boundary ------------------
-        // Vacuum projectile whose flight time is exactly N dt. Landing on a
-        // sampled endpoint must stop there directly, without creating a
-        // nearly-zero extra final interval. Gravity is the net force, so
-        // W_gravity must equal delta T (RK4 is exact for a constant force).
-        // The direct synthetic case below still exercises the deliberately
-        // lopsided Simpson-integration path.
+        // simulate_until landing on a step boundary: vacuum projectile whose flight time is exactly
+        // N dt. It must stop there directly without a nearly-zero extra final interval, and
+        // W_gravity must equal delta T (RK4 is exact for a constant force). The synthetic case
+        // below still exercises the lopsided Simpson path.
         {
             const double g = constants::g_earth, dt = 1e-3;
             const forces::UniformGravity grav{1.0};
@@ -517,13 +467,12 @@ int main() {
             const auto Fc = [](double t, const Vec3&, const Vec3&) { return Vec3{std::cos(t), 0.0, 0.0}; };
             const std::vector<double> W = analysis::work_done(traj, Fc);
             NT_CHECK(traj.size() % 2 == 1);  // last index is even
-            NT_CHECK(std::fabs(W.back() - std::sin(ts.back())) < 1e-13);  // was 8e-12
+            NT_CHECK(std::fabs(W.back() - std::sin(ts.back())) < 1e-13);
         }
 
-        // --- B3: residual scale includes the dU/dt term ----------------------
-        // Rotating field scaled down to F0 = 1e-6 N: E0 = 0, W_nc = 0. The
-        // right U balances (~1e-12 of the energy that moved); the wrong static
-        // U = -F0 y must read ~1, not ~1e-11 "joules".
+        // Residual scale includes the dU/dt term: rotating field scaled to F0 = 1e-6 N, E0 = 0,
+        // W_nc = 0. The right U balances (~1e-12 of the energy that moved); the wrong static
+        // U = -F0 y must read ~1, not ~1e-11 J.
         {
             const double F0 = 1e-6;
             const auto F_rot = [=](double t, const Vec3&, const Vec3&) {
@@ -543,8 +492,9 @@ int main() {
             NT_CHECK(wrong > 0.5 && wrong < 2.0);  // measured ~1.0 at F0 = 1 N and 1e-6 N alike
         }
 
-        // --- NaN-aware max_abs, and a NaN force is never "balanced" ---------
+        // Non-finite results must fail comparisons to finite reference values.
         {
+            NT_CHECK(!newton_test::close(std::numeric_limits<double>::infinity(), 1.0, 1e-9));
             NT_CHECK(std::isnan(max_abs({0.0, std::nan(""), 1.0})));
             const auto nan_force = [](double, const Vec3&, const Vec3&) { return Vec3{std::nan(""), 0.0, 0.0}; };
             SimOptions opt;
@@ -555,7 +505,7 @@ int main() {
             NT_CHECK(!(max_abs(analysis::energy_balance(traj, analysis::spring_U(1.0), nan_force)) < 1e-3));
         }
 
-        // --- correct ledgers with E0 = 0 must read ~0 -----------------------
+        // correct ledgers with E0 = 0 must read ~0
         {
             // Free fall from rest at y = 0, U = m g y, F_nc = 0. E0 = 0, nothing
             // crosses the ledger, and T_end ~ 4800 J. (A scale containing
@@ -570,31 +520,28 @@ int main() {
             NT_CHECK(analysis::kinetic_energy(1.0, traj.states.back().v) > 4000.0);
             NT_CHECK(max_abs(analysis::energy_balance(traj, U, none)) < 1e-10);
 
-            // E x B drift from rest: q = 1, E = (0, 0.5, 0), B = z, m = 1,
-            // U = -q E.r, F_nc = the magnetic part. E0 = 0, T <= 0.5 J.
-            const forces::LorentzForce lor{1.0, Vec3{0.0, 0.5, 0.0}, Vec3{0.0, 0.0, 1.0}};
-            const forces::MagneticForce mag{1.0, Vec3{0.0, 0.0, 1.0}};
-            const auto U_E = [](const Vec3& r) { return -0.5 * r.y; };
+            // A steady push along y and a perpendicular force give vx(t) = (1 - cos t)/2.
+            const auto net = forces::sum(forces::ConstantForce{{0, 0.5, 0}}, perpendicular_force);
+            const auto push_U = [](const Vec3& r) { return -0.5 * r.y; };
+            const auto zero_U = [](const Vec3&) { return 0.0; };
             SimOptions o2;
             o2.t_end = 4.0 * constants::pi;
             o2.dt = 1e-3;
-            const Trajectory drift = simulate(Particle{1.0, Vec3{}, Vec3{}}, lor, o2);
+            const Trajectory drift = simulate(Particle{1.0, Vec3{}, Vec3{}}, net, o2);
             const double drift_speed = drift.states.back().r.x / drift.states.back().t;
-            NT_CLOSE(drift_speed, 0.5, 1e-3);  // E x B / B^2 = 0.5 m/s on average
-            // W_mag ~ 0 to roundoff, and the ledger balances.
-            NT_CHECK(max_abs(analysis::work_done(drift, mag)) < 1e-12);
-            NT_CHECK(max_abs(analysis::energy_balance(drift, U_E, mag)) < 1e-9);
-            // The whole Lorentz force as F_nc with U = 0 balances too.
-            NT_CHECK(max_abs(analysis::energy_balance(drift, [](const Vec3&) { return 0.0; }, lor)) < 1e-9);
-            // Forgetting the magnetic part is NOT a mistake the ledger sees:
-            // it does no work. Forgetting the electric part is.
-            NT_CHECK(max_abs(analysis::energy_balance(drift, U_E, none)) < 1e-9);
-            NT_CHECK(max_abs(analysis::energy_balance(drift, [](const Vec3&) { return 0.0; }, none)) > 0.5);
+            NT_CLOSE(drift_speed, 0.5, 1e-3);
+            NT_CHECK(max_abs(analysis::work_done(drift, perpendicular_force)) < 1e-12);
+            // The push can enter the balance as potential energy or as work.
+            NT_CHECK(max_abs(analysis::energy_balance(drift, push_U, perpendicular_force)) < 1e-9);
+            NT_CHECK(max_abs(analysis::energy_balance(drift, zero_U, net)) < 1e-9);
+            // Omitting the perpendicular force has no effect. Omitting the push breaks the balance.
+            NT_CHECK(max_abs(analysis::energy_balance(drift, push_U, none)) < 1e-9);
+            NT_CHECK(max_abs(analysis::energy_balance(drift, zero_U, none)) > 0.5);
         }
 
-        // --- quadratic drag fall vs closed form (research §8(c) item 3) -----
-        // m = 1, c = 0.1, from rest: E - E0 = m v_ter^2 [tanh^2(u)/2 - ln cosh u],
-        // u = g t / v_ter, v_ter = sqrt(m g / c); equals W_drag = -c int |v|^3 dt.
+        // Quadratic drag fall vs closed form: m = 1, c = 0.1, from rest,
+        // E - E0 = m v_ter^2 [tanh^2(u)/2 - ln cosh u], u = g t / v_ter, v_ter = sqrt(m g / c);
+        // equals W_drag = -c int |v|^3 dt.
         {
             const double g = constants::g_earth, c = 0.1;
             const double v_ter = std::sqrt(g / c);
@@ -617,9 +564,8 @@ int main() {
             NT_CHECK(max_abs(analysis::energy_balance(traj, analysis::uniform_gravity_U(1.0, g), qd)) < 1e-9);
         }
 
-        // --- driven damped steady state: W_drive = -W_drag = pi b w A^2 -----
-        // Over one drive period in the steady state E repeats, so the drive
-        // pumps in exactly what the drag takes out (Taylor §5.5-5.6).
+        // Driven damped steady state: over one drive period E repeats, so W_drive = -W_drag
+        // = pi b w A^2.
         {
             const double m = 1.0, k = 4.0, b = 0.5, F0 = 1.0, w = 1.8;
             const analytic::DrivenOscillator osc{2.0, b / (2.0 * m), F0 / m, w};
@@ -630,7 +576,7 @@ int main() {
             const Vec3 r0{A * std::cos(-delta), 0.0, 0.0};
             const Vec3 v_start{A * w * std::sin(delta), 0.0, 0.0};  // d/dt A cos(wt - delta) at 0
             const forces::SinusoidalDrive drive{F0, w, 0.0, Vec3{1.0, 0.0, 0.0}};
-            const forces::LinearDrag damping{b};  // not "drag": that name is taken in an outer scope
+            const forces::LinearDrag damping{b};
             SimOptions opt;
             opt.t_end = T;
             opt.dt = T / 2000.0;  // exactly 2000 steps
@@ -649,7 +595,7 @@ int main() {
                      analysis::total_energy(m, traj.states.front(), analysis::spring_U(k)), 1e-9);
         }
 
-        // --- an energy-FEEDING force (+b v): W > 0, E grows, ledger closes --
+        // An energy-feeding force (+b v): W > 0, E grows, ledger closes
         {
             const forces::LinearDrag feed{-0.2};  // F = +0.2 v
             SimOptions opt;
@@ -666,7 +612,7 @@ int main() {
             NT_CHECK(max_abs(analysis::energy_balance(traj, U, forces::LinearDrag{0.2})) > 0.5);
         }
 
-        // --- gauge invariance: U + 1e9 J changes nothing ---------------------
+        // Gauge invariance: U + 1e9 J changes nothing
         {
             const auto F_damped2 = forces::sum(forces::Spring{4.0}, forces::LinearDrag{0.4});
             const forces::LinearDrag drag2{0.4};
@@ -687,7 +633,7 @@ int main() {
             NT_CHECK(max_abs(analysis::energy_balance(traj, U_big, none)) > 0.5);
         }
 
-        // --- scale mutants (review S2): the |W_nc| term of the scale --------
+        // |W_nc| term of the scale
         {
             // (i) At rest at U = 0, pushed by a constant F_nc: E0 = 0, the
             // ledger is exact, residual ~ roundoff relative to max|W| = |dT|.

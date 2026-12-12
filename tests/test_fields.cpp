@@ -1,16 +1,11 @@
-// tests/test_fields.cpp — numerical gradient, Jacobian, curl, and divergence
-// (newton::fields, Taylor §4.3-4.4): gradients against the analytic -F of the
-// library's potentials, exact zeros for constant fields, the textbook curl and
-// divergence examples, the vector-calculus identities, the spherical-polar
-// projection, the classifier's relative_curl score, the known kink pitfall,
-// and the atomic-scale failure that motivates `length_scale`.
-//
-// Every expected value comes from calculus (closed-form derivatives) or from
-// hand calculation. Vectors are compared by NORM, not component by component:
-// a per-component relative test falsely fails a tiny component of a huge
-// vector (an Earth-orbit force has components 1e-3 of its length).
-#include "test_util.hpp"        // quotes: sits next to this file
-#include <newton/newton.hpp>    // angle brackets: reached via -I include
+// tests/test_fields.cpp — numerical gradient, Jacobian, curl and divergence (newton::fields): gradients
+// against the analytic -F of the library's potentials, exact zeros for constant fields, textbook curl and
+// divergence examples, vector-calculus identities, spherical-polar projection, the classifier's
+// relative_curl score, the kink pitfall, and the atomic-scale failure that motivates `length_scale`.
+// Vectors are compared by norm, not per component: a per-component relative test falsely fails a tiny
+// component of a huge vector (an Earth-orbit force has components 1e-3 of its length).
+#include "test_util.hpp"
+#include <newton/newton.hpp>
 #include <newton/fields/derivatives.hpp>
 
 #include <algorithm>
@@ -40,7 +35,7 @@ double rel_err(const Jacobian& a, const Jacobian& b) {
     return frobenius_norm(d) / std::max(frobenius_norm(b), 1e-300);
 }
 
-// ---- test potentials, each with its analytic gradient (so analytic F = -grad) ----
+// Test potentials, each with its analytic gradient (so analytic F = -grad).
 // Central potentials U(rho) have gradient U'(rho) * d / rho, d = r - center.
 
 // Point-mass gravity: U = -GMm / rho.  grad U = +GMm d / rho^3.
@@ -78,7 +73,7 @@ struct LennardJonesU {
     }
 };
 
-// Yukawa (screened Coulomb): U = -(k/rho) e^{-rho/a}.  U'(rho) = k e^{-rho/a} (1/rho^2 + 1/(a rho)).
+// Yukawa: U = -(k/rho) e^{-rho/a}.  U'(rho) = k e^{-rho/a} (1/rho^2 + 1/(a rho)).
 struct YukawaU {
     double k{1.0}, a{1.0};
     double operator()(const Vec3& r) const { return -(k / norm(r)) * std::exp(-norm(r) / a); }
@@ -102,8 +97,7 @@ struct TrigU {
     }
 };
 
-// Helpers that give a plain-function-pointer scalar field and a vector field,
-// used below to show the templates accept any callable.
+// Plain functions, to check that function pointers work as fields.
 double plain_function_U(const Vec3& r) { return 2.0 * norm2(r); }  // U = 2 r^2, the k = 4 spring
 Vec3 swirl(const Vec3& r) { return {-r.y, r.x, 0.0}; }
 
@@ -113,26 +107,19 @@ int main() {
     using namespace newton::forces;
     using newton::norm2;
 
-    // The relative tolerance for gradient/Jacobian vs analytic, every field in
-    // the standard battery: measured worst case is ~1e-10, so 1e-9 has a
-    // margin of 10x on the hardest field and ~300x on the easy ones.
+    // Relative tolerance for gradient/Jacobian vs analytic: the measured worst case is ~1e-10.
     const double tol_fd = 1e-9;
 
-    // ---------------------------------------------------------------------
     // default_step: the step rule h = 1e-4 * max(|r|, length_scale).
-    // ---------------------------------------------------------------------
     NT_CLOSE(default_step(Vec3{0.0, 0.0, 0.0}), 1e-4, 1e-15);        // floored by 1 m at the origin
     NT_CLOSE(default_step(Vec3{3.0, 4.0, 0.0}), 5e-4, 1e-15);        // |r| = 5 m beats the floor
     NT_CLOSE(default_step(Vec3{7e6, 0.0, 0.0}), 700.0, 1e-12);       // orbital scale: h grows with |r|
     NT_CLOSE(default_step(Vec3{1e-10, 0.0, 0.0}, 1e-10), 1e-14, 1e-24);  // atomic scale, user floor
 
-    // ---------------------------------------------------------------------
-    // gradient vs analytic: the numerical -grad U must equal the library's F.
-    // Here F is the library's own force functor, U is written independently.
-    // ---------------------------------------------------------------------
+    // Gradient vs analytic: the numerical -grad U must equal the library's F (U is written independently).
     {
-        // Spring k = 4: U = 2|r|^2, F = -4 r.  A polynomial: the 5-point stencil
-        // is exact up to rounding, so a tighter tolerance (1e-11) applies.
+        // Spring k = 4: U = 2|r|^2, F = -4 r. A polynomial, so the 5-point stencil is exact up to
+        // rounding and a tighter tolerance (1e-11) applies.
         const Spring spring{4.0, {}, 0.0};
         const auto U = [](const Vec3& r) { return 2.0 * newton::norm2(r); };
         for (const Vec3 r : {Vec3{1.0, 2.0, 3.0}, Vec3{-0.3, 0.2, 0.5}, Vec3{2.0, -1.0, 0.0}}) {
@@ -151,9 +138,8 @@ int main() {
         }
 
         // Earth-orbit scale: GM = 3.986e14 m^3/s^2, m = 1000 kg, |r| ~ 7e6 m.
-        // h = 1e-4 * |r| = ~700 m; the force is ~8e3 N and has tiny components
-        // (the y and z parts are small fractions of x), which is exactly why
-        // the comparison is by norm.
+        // h = 1e-4 * |r| = ~700 m; the force is ~8e3 N with tiny y and z components, hence the norm
+        // comparison.
         const PointGravity earth{3.986e14, 1000.0, {}, 0.0};
         const GravityU Ue{3.986e14 * 1000.0};
         for (const Vec3 r : {Vec3{7.0e6, 1.0e6, -2.0e6}, Vec3{6.6e6, 0.0, 1.0}, Vec3{-5.0e6, 4.5e6, 0.1e6}}) {
@@ -162,8 +148,7 @@ int main() {
         }
 
         // Yukawa, k = 1, a = 0.5, at |r| = 0.5..1.5.
-        // Spec check from the physics notes: for a = 1 the radial force at r = 1 is
-        // -2/e = -0.735759 N (negative = attractive).
+        // For a = 1 the radial force at r = 1 is -2/e = -0.735759 N (negative = attractive).
         const YukawaU Uy{1.0, 0.5};
         for (const Vec3 r : {Vec3{0.5, 0.3, 0.1}, Vec3{1.0, 0.0, 0.0}, Vec3{-0.6, 0.9, 0.7}}) {
             NT_CHECK(rel_err(gradient(Uy, r), Uy.grad(r)) < tol_fd);
@@ -174,19 +159,16 @@ int main() {
         NT_CLOSE(gy.y, 0.0, 1e-12);
         NT_CLOSE(gy.z, 0.0, 1e-12);
 
-        // A trig field with no symmetry at all: the stencil must get every
-        // component right, not just a radial one.
+        // A trig field with no symmetry: the stencil must get every component right.
         const TrigU Ut;
         for (const Vec3 r : {Vec3{0.4, -0.2, 0.3}, Vec3{1.1, 0.8, -0.5}, Vec3{-0.7, 0.3, 0.9}}) {
             NT_CHECK(rel_err(gradient(Ut, r), Ut.grad(r)) < tol_fd);
         }
     }
 
-    // ---------------------------------------------------------------------
     // Atomic scale: length_scale matters.
     // Morse: D = 1e-19 J, r0 = 1e-10 m, S = 3e-11 m.  Lennard-Jones:
     // U0 = 1.6e-21 J, r0 = 3.8e-10 m (argon-like).
-    // ---------------------------------------------------------------------
     {
         const MorseU Um{1e-19, 1e-10, 3e-11};
         const Vec3 r{0.8e-10, 0.6e-10, 0.4e-10};  // rho = 1.077e-10 m: just outside r0
@@ -217,9 +199,7 @@ int main() {
         NT_CHECK(rel_err(gradient(M1, Vec3{0.9, 0.5, 0.3}), M1.grad(Vec3{0.9, 0.5, 0.3})) < tol_fd);
     }
 
-    // ---------------------------------------------------------------------
     // Overloads and callable kinds.
-    // ---------------------------------------------------------------------
     {
         const Vec3 r{0.4, -0.2, 0.3};
         const TrigU Ut;
@@ -238,11 +218,7 @@ int main() {
         NT_CHECK(rel_err(jacobian(swirl, q), jacobian(swirl, q, default_step(q))) == 0.0);
     }
 
-    // ---------------------------------------------------------------------
-    // Constant fields: every derivative is EXACTLY zero (not just small).
-    // F(r + s) - F(r - s) is bit-for-bit 0, so ==, not a tolerance, is
-    // legitimate here.
-    // ---------------------------------------------------------------------
+    // Constant fields: every derivative is exactly zero, since F(r + s) - F(r - s) is bit-for-bit 0.
     {
         const ConstantForce cf{{1.0, 2.0, 3.0}};
         const UniformGravity ug{2.0, {0.0, -9.80665, 0.0}};
@@ -264,11 +240,9 @@ int main() {
         }
     }
 
-    // ---------------------------------------------------------------------
     // Jacobian layout: columns.  F = (a x + b y, c x + d y + e z, f z + g x)
     // has dF/dx = (a, c, g), dF/dy = (b, d, 0), dF/dz = (0, e, f).
     // Linear, so the stencil is exact up to rounding.
-    // ---------------------------------------------------------------------
     {
         const auto F = [](const Vec3& r) {
             return Vec3{1.0 * r.x + 2.0 * r.y, 3.0 * r.x + 4.0 * r.y + 5.0 * r.z, 6.0 * r.z + 7.0 * r.x};
@@ -279,7 +253,7 @@ int main() {
         NT_CLOSE_VEC3(J.dz, (Vec3{0.0, 5.0, 6.0}), 1e-10);
         NT_CLOSE(J.dx.y, 3.0, 1e-10);  // dFy/dx, as documented
         NT_CLOSE(frobenius_norm(J), std::sqrt(1.0 + 4.0 + 9.0 + 16.0 + 25.0 + 36.0 + 49.0), 1e-10);
-        // The constexpr Jacobian-only overloads, on hand-written entries:
+        // The Jacobian-only overloads, on hand-written entries:
         // curl = (dy.z - dz.y, dz.x - dx.z, dx.y - dy.x).
         constexpr Jacobian K{{1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}, {7.0, 8.0, 9.0}};
         static_assert(curl(K) == Vec3{6.0 - 8.0, 7.0 - 3.0, 2.0 - 4.0}, "curl(Jacobian) is constexpr");
@@ -288,10 +262,7 @@ int main() {
         NT_CHECK(divergence(K) == 15.0);
     }
 
-    // ---------------------------------------------------------------------
-    // Curl: the textbook examples (Taylor §4.4).  1e-10 absolute is
-    // rounding only for these O(1) linear/quadratic fields.
-    // ---------------------------------------------------------------------
+    // Curl: textbook examples. 1e-10 absolute is rounding only for these O(1) linear/quadratic fields.
     {
         const Vec3 r{0.7, -1.3, 0.4};
 
@@ -312,8 +283,8 @@ int main() {
             NT_CLOSE_VEC3(curl(G, r), (Vec3{}), 1e-10);   // a == b: curl-free (G = grad(a x y))
         }
 
-        // F = x r = (x^2, x y, x z): central but not spherically symmetric
-        // (§4.8 counterexample). curl = (0, -z, y); at (1, 2, 3) that is (0, -3, 2).
+        // F = x r = (x^2, x y, x z): central but not spherically symmetric.
+        // curl = (0, -z, y); at (1, 2, 3) that is (0, -3, 2).
         {
             const auto F = [](const Vec3& p) { return p.x * p; };
             NT_CLOSE_VEC3(curl(F, Vec3{1.0, 2.0, 3.0}), (Vec3{0.0, -3.0, 2.0}), 1e-9);
@@ -354,9 +325,7 @@ int main() {
         }
     }
 
-    // ---------------------------------------------------------------------
     // Divergence.
-    // ---------------------------------------------------------------------
     {
         // Spring: div(-k r) = -3k.  k = 4: -12.
         const Spring sp{4.0, {}, 0.0};
@@ -393,12 +362,10 @@ int main() {
         NT_CLOSE(divergence(swirl, Vec3{0.3, 0.9, 0.2}), 0.0, 1e-10);
     }
 
-    // ---------------------------------------------------------------------
     // Identities.  Both derivatives are numerical (a finite difference inside
     // a finite difference), so the inner error ~1e-12 is divided by h again
     // and the achievable agreement is ~1e-8: 1e-6 relative to the second
     // derivatives is the honest tolerance.  (Measured: 2.3e-8 and 6.2e-9.)
-    // ---------------------------------------------------------------------
     {
         // curl(grad U) = 0 for any smooth U.
         const TrigU Ut;
@@ -430,12 +397,8 @@ int main() {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // Spherical projection (Taylor §4.8): the gradient of a function of r
-    // alone is purely radial.  U = 1/rho: -grad U = r_hat / rho^2, so the
-    // radial component is 1/rho^2 and the theta and phi components are 0.
-    // The unit vectors are built by hand from the polar angles.
-    // ---------------------------------------------------------------------
+    // Spherical projection: the gradient of a function of r alone is purely radial. U = 1/rho gives
+    // -grad U = r_hat / rho^2: radial component 1/rho^2, theta and phi components 0.
     {
         const auto U = [](const Vec3& p) { return 1.0 / norm(p); };
         for (const Vec3 p : {Vec3{1.0, 2.0, 2.0}, Vec3{-0.6, 0.3, 0.7}}) {
@@ -450,10 +413,8 @@ int main() {
         }
     }
 
-    // ---------------------------------------------------------------------
     // detail::relative_curl: the classifier's unit-free curl score.
     // Sample at r, with ell = max(|r|, L) and h = 1e-4 ell, L = 1 m.
-    // ---------------------------------------------------------------------
     {
         using newton::fields::detail::jacobian_with_error;
         using newton::fields::detail::relative_curl;
@@ -500,7 +461,7 @@ int main() {
         // there (0/0, or noise/noise = O(1)); the F_max/ell term in relative_curl's
         // denominator is what keeps the score honest.
         {
-            // (1) Hidden catastrophic cancellation, cross-coupled (research-differentiation §2, b6):
+            // (1) Hidden catastrophic cancellation, cross-coupled:
             // s = ((x+y+z+C) - C) - (x+y+z) is exactly 0 in real arithmetic but rounding noise in
             // doubles, and it feeds all three components, so the noise Jacobian has a nonzero curl.
             const double C = 1e4;
@@ -525,7 +486,7 @@ int main() {
             // (2) A strong uniform field plus a weak swirl: F = (0, -19.6, 0) + delta (-y, x, 0),
             // delta = 1e-5 N/m.  The Jacobian is ONLY the swirl, so plain |curl|/||J|| = sqrt(2) = 1.41
             // however weak the swirl is.  Relative to the field's own scale |F|/ell = 19.6 the swirl
-            // is ~1e-6: that is the score relative_curl must give (research-differentiation §2).
+            // is ~1e-6: that is the score relative_curl must give.
             const double delta = 1e-5;
             const auto F = [&](const Vec3& p) { return Vec3{-delta * p.y, -19.6 + delta * p.x, 0.0}; };
             for (const Vec3 p : {Vec3{0.5, 0.2, -0.3}, Vec3{-0.8, 0.6, 0.1}}) {
@@ -558,7 +519,6 @@ int main() {
         }
     }
 
-    // ---------------------------------------------------------------------
     // Documented pitfall: a kink.  U = |x| has slope exactly 1 for x > 0, but
     // within 2h of x = 0 the 5-point stencil is wrong.  With the point exactly
     // one step from the kink (x = h) the stencil reads f(-h) = h, f(0) = 0,
@@ -566,7 +526,6 @@ int main() {
     //   d1 = f(2h) - f(0) = 2h,  d2 = f(3h) - f(-h) = 2h,
     //   (8 d1 - d2) / (12 h) = 14/12 = 7/6:  a 17% overshoot of the true slope 1.
     // Three steps away it is exact again.
-    // ---------------------------------------------------------------------
     {
         const auto absx = [](const Vec3& p) { return std::fabs(p.x); };
         const double h = 0.01;
@@ -574,8 +533,6 @@ int main() {
         NT_CLOSE(gradient(absx, Vec3{3.0 * h, 0.0, 0.0}, h).x, 1.0, 1e-9);  // outside 2h: exact
         NT_CLOSE(gradient(absx, Vec3{-3.0 * h, 0.0, 0.0}, h).x, -1.0, 1e-9);
     }
-
-    // ---- line integrals (added in the next step) ----
 
     return newton_test::report("fields");
 }

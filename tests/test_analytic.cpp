@@ -1,7 +1,5 @@
-// tests/test_analytic.cpp — internal consistency of newton::analytic's
-// closed forms, checked against each other and against known textbook
-// identities (not against the numerical integrators — that's
-// test_numeric_vs_analytic.cpp).
+// tests/test_analytic.cpp — internal consistency of newton::analytic's closed forms, checked against each
+// other and against known identities (not against the integrators; see test_numeric_vs_analytic.cpp).
 #include <cmath>
 #include <limits>
 
@@ -11,11 +9,20 @@
 using namespace newton;
 
 int main() {
-    // ======================================================================
-    // SHM: x(0) = x0, v(0) = v0 exactly (the whole point of the closed-form
-    // x0*cos + (v0/w0)*sin construction over an amplitude/phase round trip
-    // — see analytic/oscillator.hpp's C++ note on SHM::x()).
-    // ======================================================================
+    // Expelling half the mass gives Δv = v_ex ln(2) in free space.
+    // Gravity reduces the burnout velocity by g times the burn duration.
+    {
+        const double v_ex = 100.0, m0 = 2.0, m_dry = 1.0, rate = 0.25;
+        const double duration = (m0 - m_dry) / rate;
+        const double delta_v = v_ex * std::log(2.0);
+        NT_CLOSE(analytic::tsiolkovsky_delta_v(v_ex, m0, m_dry), delta_v, 1e-14);
+        for (double g : {0.0, constants::g_earth}) {
+            NT_CLOSE(analytic::rocket_velocity_gravity(v_ex, m0, rate, g, duration),
+                     delta_v - g * duration, 1e-14);
+        }
+    }
+
+    // SHM: x(0) = x0 and v(0) = v0 exactly.
     {
         for (double omega0 : {0.5, 1.0, 3.7}) {
             for (double x0 : {-2.0, 0.0, 1.5}) {
@@ -23,9 +30,7 @@ int main() {
                     analytic::SHM shm{omega0, x0, v0};
                     NT_CLOSE(shm.x(0.0), x0, 1e-12);
                     NT_CLOSE(shm.v(0.0), v0, 1e-12);
-                    // Energy computed via omega0/x0/v0 must equal the direct
-                    // 1/2 m (v0^2 + omega0^2 x0^2) formula at t=0, and stay
-                    // constant at a later time too (SHM is conservative).
+                    // Energy equals 1/2 m (v0^2 + omega0^2 x0^2) at t=0 and stays constant later.
                     const double m = 2.0;
                     const double E0 = 0.5 * m * (v0 * v0 + omega0 * omega0 * x0 * x0);
                     NT_CLOSE(shm.energy(m), E0, 1e-9);
@@ -42,12 +47,9 @@ int main() {
         NT_CLOSE(small.period(), 2.0 * constants::pi / 2.0, 1e-12);
     }
 
-    // ======================================================================
-    // Damped oscillator: x(0)=x0, v(0)=v0 in ALL four regimes, and the three
-    // formula branches are continuous in t across the beta==omega0 boundary
-    // that regime() routes around (research: the underdamped/overdamped
-    // formulas individually blow up there; the physics does not).
-    // ======================================================================
+    // Damped oscillator: x(0)=x0, v(0)=v0 in all four regimes, and the formula branches are continuous
+    // across beta == omega0 (the underdamped/overdamped formulas individually blow up there; the physics
+    // does not).
     {
         const double omega0 = 2.0;
         const double x0 = 1.5;
@@ -69,13 +71,8 @@ int main() {
             NT_CLOSE(d->v(0.0), v0, 1e-12);
         }
 
-        // Continuity across the critical boundary: as beta -> omega0 from
-        // both sides, x(t) and v(t) converge to the critically-damped values
-        // at a fixed later time t. Test at beta = omega0 +- a small delta
-        // well outside regime()'s own kRelEps routing window (so we're
-        // genuinely exercising the Underdamped/Overdamped formula branches,
-        // not the CriticallyDamped one), yet small enough that the physical
-        // continuity is visible.
+        // As beta -> omega0 from both sides, x(t) and v(t) converge to the critically-damped values.
+        // The delta is outside regime()'s kRelEps window, so the under/overdamped branches are used.
         const double t = 0.8;
         const double x_crit = crit.x(t);
         analytic::DampedOscillator near_under{omega0, omega0 - 1e-4, x0, v0};
@@ -86,11 +83,8 @@ int main() {
         NT_CLOSE(near_over.x(t), x_crit, 1e-3);
     }
 
-    // ======================================================================
-    // Driven oscillator: amplitude() peaks at resonant_omega() (Taylor
-    // §5.6) — sample on both sides and check the resonance value is the
-    // local maximum, and that it exceeds amplitude() far from resonance.
-    // ======================================================================
+    // Driven oscillator: amplitude() peaks at resonant_omega(); sample on both sides to check it is the
+    // local maximum and exceeds the amplitude far from resonance.
     {
         analytic::DrivenOscillator drv{2.0, 0.3, 1.0, 2.0};  // omega set per-sample below
         const double omega_res = drv.resonant_omega();
@@ -111,8 +105,7 @@ int main() {
         const double A_far = drv.amplitude();
         NT_CHECK(A_res > 10.0 * A_far);
 
-        // Phase passes through pi/2 exactly at omega = omega0 (Taylor §5.6),
-        // independent of beta.
+        // Phase passes through pi/2 exactly at omega = omega0, independent of beta.
         analytic::DrivenOscillator at_omega0{2.0, 0.3, 1.0, 2.0};
         NT_CLOSE(at_omega0.phase(), constants::pi / 2.0, 1e-9);
 
@@ -122,11 +115,8 @@ int main() {
         NT_CLOSE(drv.fwhm(), 0.6, 1e-12);
     }
 
-    // ======================================================================
-    // Vacuum projectile: range at 45 degrees is the textbook v0^2/g maximum
-    // (Taylor §1.6), and position()/time_of_flight()/apex_height() agree
-    // with each other internally.
-    // ======================================================================
+    // Vacuum projectile: range at 45 degrees is the maximum v0^2/g, and position(), time_of_flight()
+    // and apex_height() agree with each other.
     {
         const double v0 = 25.0;
         const double g = constants::g_earth;
@@ -149,13 +139,8 @@ int main() {
         NT_CLOSE(apex_pos.y, analytic::apex_height(v0, theta, g), 1e-9);
     }
 
-    // ======================================================================
-    // Linear drag, small-b regime (Taylor §2.4's small-drag expansion, and
-    // the bug it fixes): the old closed forms multiplied tau = m/b (huge) by
-    // 1 - e^(-t/tau) (tiny) and returned 24 km at b = 1e-10, NaN at b = 0.
-    // Every check here uses ONLY quantities that cannot be wrong by
-    // cancellation: the vacuum formula plus the analytic small-drag series.
-    // ======================================================================
+    // Linear drag, small-b regime: tau = m/b is huge and 1 - e^(-t/tau) tiny, so the direct formulas
+    // cancel catastrophically. Checks use only the vacuum formula plus the small-drag series.
     {
         const double g = constants::g_earth;
         const double theta = 45.0 * constants::deg;
@@ -191,10 +176,8 @@ int main() {
             NT_CLOSE(r.z, 3.0, 1e-15);
         }
 
-        // Tiny b: vacuum + first and second order in u = b t/m (from
-        // phi1 = 1 - u/2 + u^2/6, phi2 = 1/2 - u/6 + u^2/24 — the e^(-u)
-        // Taylor series), to 1e-12 RELATIVE. The b = 1e-10 case is the old
-        // 24-km disaster; b = 1e-14 was -2.35e12 m.
+        // Tiny b: vacuum + first and second order in u = b t/m (from phi1 = 1 - u/2 + u^2/6,
+        // phi2 = 1/2 - u/6 + u^2/24, the e^(-u) Taylor series), to 1e-12 relative.
         for (double b : {1e-6, 1e-10, 1e-14, 1e-300}) {
             const analytic::LinearDragParams p{1.0, b, g};
             const double u = b * t / p.m;
@@ -204,7 +187,7 @@ int main() {
             const double x_exp = x_vac * (1.0 - u / 2.0 + u * u / 6.0);
             NT_CLOSE(r.y, y_exp, 1e-12);
             NT_CLOSE(r.x, x_exp, 1e-12);
-            // The textbook value: 19.5097 m (NOT 24405.8 m).
+            // Expected 19.5097 m.
             NT_CHECK(std::fabs(r.y - 19.5097) < 1e-4);
 
             // Velocity: v0 e^-u + a t phi1(u) -> vacuum to O(u).
@@ -223,8 +206,7 @@ int main() {
                      -g * x * x * x / (3.0 * vx0 * vx0 * vx0 * p.tau()), 1e-5 + 3.0 * eps);
         }
 
-        // y(x) is consistent with x(t), y(t) at moderate drag (the two
-        // closed forms are independent derivations; this is a real check).
+        // y(x) is consistent with x(t), y(t) at moderate drag (independent derivations).
         {
             const analytic::LinearDragParams p{0.5, 0.2, g};
             for (double tt : {0.5, 1.0, 2.0, 4.0}) {
@@ -247,11 +229,9 @@ int main() {
         NT_CHECK(std::isinf(analytic::LinearDragParams{}.v_ter()));
     }
 
-    // ======================================================================
     // The series/direct crossovers of phi2 (u = 1), psi (eps = 1/2), ln_cosh
     // (z = 10), lambda and tanh/z (1e-3), ln(1+eps)/eps (0.01): continuous to
     // ~1e-15 relative, and each agrees with an independent high-term sum.
-    // ======================================================================
     {
         auto phi2_series = [](double u) {  // 60 terms, valid for moderate u
             double term = 0.5, sum = 0.5;
@@ -329,11 +309,8 @@ int main() {
         }
     }
 
-    // ======================================================================
-    // linear_drag_range (Taylor §2.4): the root of y(R) = 0, found by
-    // bisection; self-consistent, shortened by drag, and matched by the
-    // small-drag expansion R_vac (1 - 4 eta/3 + 14 eta^2/9 - ...).
-    // ======================================================================
+    // linear_drag_range: the root of y(R) = 0, found by bisection; self-consistent, shortened by drag,
+    // and matched by the small-drag expansion R_vac (1 - 4 eta/3 + 14 eta^2/9 - ...).
     {
         const double g = constants::g_earth;
         const double vx0 = 15.0, vy0 = 20.0, m = 0.7;
@@ -351,9 +328,7 @@ int main() {
             NT_CLOSE(R, r_vac / (2.0 * analytic::detail::psi(eps)), 1e-13);
             NT_CHECK(std::fabs(analytic::linear_drag_trajectory_y(p, vx0, vy0, R)) < 1e-9 * (1.0 + R));
         }
-        // Overwhelming drag (b = 5, 50: tau = 0.14 s, 0.014 s): the ball stops
-        // within a hair of the asymptote vx0 tau, which the root approaches
-        // (to double precision at b = 50) but never passes.
+        // Overwhelming drag (b = 5, 50): the root approaches the asymptote vx0 tau but never passes it.
         for (double b : {5.0, 50.0}) {
             const analytic::LinearDragParams p{m, b, g};
             const double R = analytic::linear_drag_range(p, vx0, vy0);
@@ -368,7 +343,7 @@ int main() {
 
         // Small-drag expansion: eta = vy0 b/(m g). The first-order error
         // scales like eta^2 (halving eta quarters it), and the measured
-        // coefficient (R - R1)/(R_vac eta^2) tends to Taylor's 14/9.
+        // coefficient (R - R1)/(R_vac eta^2) tends to 14/9.
         auto err_first_order = [&](double eta) {
             const double b = eta * m * g / vy0;
             const analytic::LinearDragParams p{m, b, g};
@@ -389,11 +364,7 @@ int main() {
         }
     }
 
-    // ======================================================================
-    // Quadratic drag closed forms (Taylor §2.4), rewritten with
-    // z = g t/v_ter: exact at c = 0, finite at huge z, textbook values
-    // elsewhere.
-    // ======================================================================
+    // Quadratic drag closed forms in z = g t/v_ter: exact at c = 0, finite at huge z.
     {
         const double g = constants::g_earth;
         const double inf = std::numeric_limits<double>::infinity();
@@ -424,7 +395,7 @@ int main() {
             NT_CLOSE(analytic::quadratic_drag_fall_distance(v_ter, g, t), 0.5 * g * t * t * (1.0 - z * z / 6.0 + 2.0 * z * z * z * z / 45.0), 1e-15);
         }
 
-        // No overflow at g t/v_ter = 1000 (the old cosh() overflowed past ~710):
+        // No overflow at g t/v_ter = 1000 (cosh() overflows past ~710):
         // d = v_ter t - (v_ter^2/g) ln 2 and v = v_ter.
         for (double zbig : {1000.0, 1e5}) {
             const double v_ter = 2.0, t = zbig * v_ter / g;

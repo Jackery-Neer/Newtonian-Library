@@ -1,12 +1,9 @@
-// tests/test_line_integrals.cpp — numerical line integrals and circulation
-// (fields/line_integral.hpp). Every expected value is a closed form from
-// physics: work = F·Δr for a uniform field, ½k(|a|²-|b|²) for a spring,
-// GMm(1/|b| - 1/|a|) for point gravity, and Stokes' theorem for the swirl
-// ((-y, x, 0) has curl 2 ẑ, so its circulation is 2 × the enclosed area) and
-// for the "hole" field (-y, x, 0)/(x²+y²), whose circulation around the z
-// axis is exactly 2π although its curl vanishes everywhere off the axis.
-#include "test_util.hpp"        // quotes: sits next to this file
-#include <newton/newton.hpp>    // angle brackets: reached via -I include
+// tests/test_line_integrals.cpp — numerical line integrals and circulation against closed forms:
+// work = F·Δr for a uniform field, ½k(|a|²-|b|²) for a spring, GMm(1/|b| - 1/|a|) for point gravity, and
+// Stokes' theorem for the swirl (-y, x, 0) (curl 2 ẑ, circulation = 2 × enclosed area) and the "hole"
+// field (-y, x, 0)/(x²+y²) (circulation 2π around the z axis although its curl vanishes off the axis).
+#include "test_util.hpp"
+#include <newton/newton.hpp>
 #include <newton/fields/line_integral.hpp>
 
 #include <cmath>
@@ -28,7 +25,7 @@ double rel_err(double a, double b) {
     return std::fabs(a - b) / std::fmax(std::fabs(b), 1e-300);
 }
 
-// Evaluation budget: 15 + 30 * (200 - 1) (see detail::kMaxPieces).
+// Evaluation budget: 15 + 30 * (200 - 1) (200 = detail::kMaxPieces).
 constexpr int max_evals = 5985;
 
 // Fields as plain callables of position only (freezing t and v of a Force).
@@ -43,7 +40,7 @@ Vec3 hole(const Vec3& r) {
 int main() {
     const double tol = 1e-11;
 
-    // --- uniform field: W = F·(b - a), any path ---------------------------
+    // uniform field: W = F·(b - a), any path
     {
         const newton::forces::UniformGravity g{2.0, {0.0, -9.81, 0.0}};
         const auto F = [&](const Vec3& r) { return g(0.0, r, Vec3{}); };
@@ -56,7 +53,7 @@ int main() {
         NT_CLOSE(line_integral(F, Vec3{0.0, 5.0, 0.0}, Vec3{}), 2.0 * 9.81 * 5.0, tol);
     }
 
-    // --- spring: W = ½k(|a|² - |b|²) --------------------------------------
+    // spring: W = ½k(|a|² - |b|²)
     {
         const newton::forces::Spring sp{3.5, {}, 0.0};
         const auto F = [&](const Vec3& r) { return sp(0.0, r, Vec3{}); };
@@ -71,7 +68,7 @@ int main() {
         NT_CLOSE(line_integral(F, b, a), -exact, tol);
     }
 
-    // --- point gravity, lab-ish scale: W = GMm(1/|b| - 1/|a|) -------------
+    // point gravity, lab-ish scale: W = GMm(1/|b| - 1/|a|)
     {
         const newton::forces::PointGravity pg{4.0, 1.5, {}, 0.0};
         const auto F = [&](const Vec3& r) { return pg(0.0, r, Vec3{}); };
@@ -84,7 +81,7 @@ int main() {
         NT_CHECK(r.scale >= std::fabs(r.value));  // S = ∫|F||dr| can never be below |∫F·dr|
     }
 
-    // --- Earth-orbit scale: LEO to far away, GM = 3.986004418e14 ----------
+    // Earth-orbit scale: LEO to far away, GM = 3.986004418e14
     {
         const double GM = 3.986004418e14, m = 1000.0;
         const newton::forces::PointGravity pg{GM, m, {}, 0.0};
@@ -101,7 +98,7 @@ int main() {
         NT_CLOSE(line_integral(F, a, moon), GM * m * (1.0 / 3.844e8 - 1.0 / 6.771e6), tol);
     }
 
-    // --- polylines: path independence for conservative F ------------------
+    // polylines: path independence for conservative F
     {
         const newton::forces::PointGravity pg{1.0, 1.0, {}, 0.0};
         const auto F = [&](const Vec3& r) { return pg(0.0, r, Vec3{}); };
@@ -112,12 +109,10 @@ int main() {
         NT_CLOSE(detour, direct, tol);
     }
 
-    // --- polylines: the swirl is path dependent, with a known difference --
-    // From (1,0,0) to (0,1,0): the direct segment gives 1; the corner route
-    // through (1,1,0) gives 2; the route through the origin gives 0. The
-    // difference of two routes is the circulation around the closed loop
-    // they make (Stokes: curl 2 × area): direct vs corner encloses a
-    // triangle of area 1/2 -> 1.
+    // polylines: the swirl is path dependent
+    // From (1,0,0) to (0,1,0): direct gives 1, via (1,1,0) gives 2, via the origin gives 0. The
+    // difference of two routes is the circulation around their loop (curl 2 × area): direct vs corner
+    // encloses a triangle of area 1/2, giving 1.
     {
         const Vec3 a{1.0, 0.0, 0.0}, b{0.0, 1.0, 0.0};
         const double direct = line_integral(swirl, a, b);
@@ -137,7 +132,7 @@ int main() {
         NT_CHECK(line_integral(swirl, std::vector<Vec3>{a}) == 0.0);
     }
 
-    // --- circulation of the swirl: 2πR² -----------------------------------
+    // circulation of the swirl: 2πR²
     {
         for (const double R : {0.5, 1.0, 3.0}) {
             const LineIntegral c = circulation_detailed(swirl, Vec3{}, Vec3{0.0, 0.0, 1.0}, R);
@@ -156,13 +151,12 @@ int main() {
         NT_CLOSE(circulation(swirl, Vec3{}, tilt, 1.0), pi, tol);
     }
 
-    // --- the hole field: 2π around the axis, 0 beside it ------------------
+    // the hole field: 2π around the axis, 0 beside it
     {
         const LineIntegral around = circulation_detailed(hole, Vec3{}, Vec3{0.0, 0.0, 1.0}, 1.0);
         NT_CHECK(around.converged);
         NT_CLOSE(around.value, 2.0 * pi, tol);
-        // The answer does not depend on the radius or on being centered on the axis
-        // as long as the loop encloses it (Ampère's law for a wire).
+        // Independent of radius and centering, as long as the loop encloses the axis (Ampère's law).
         NT_CLOSE(circulation(hole, Vec3{}, Vec3{0.0, 0.0, 1.0}, 7.0), 2.0 * pi, tol);
         NT_CLOSE(circulation(hole, Vec3{0.3, 0.2, 5.0}, Vec3{0.0, 0.0, 1.0}, 1.0), 2.0 * pi, tol);
         // Beside the axis: curl is zero inside the loop, so the circulation is 0.
@@ -177,7 +171,7 @@ int main() {
         NT_CLOSE(circulation(hole, Vec3{}, -1.0 * tilt, 1.0), -2.0 * pi, tol);
     }
 
-    // --- conservative fields: circulation is zero to scale_tol ------------
+    // conservative fields: circulation is zero to scale_tol
     {
         const newton::forces::PointGravity pg{1.0, 1.0, {}, 0.0};
         const auto Fg = [&](const Vec3& r) { return pg(0.0, r, Vec3{}); };
@@ -196,7 +190,7 @@ int main() {
         }
     }
 
-    // --- orientation follows the right-hand rule --------------------------
+    // orientation follows the right-hand rule
     {
         const Vec3 up{0.0, 0.0, 1.0}, down{0.0, 0.0, -1.0};
         const double ccw = circulation(swirl, Vec3{}, up, 1.0);
@@ -220,7 +214,7 @@ int main() {
         }
     }
 
-    // --- failure flags ----------------------------------------------------
+    // failure flags
     {
         const newton::forces::PointGravity pg{1.0, 1.0, {}, 0.0};
         const auto F = [&](const Vec3& r) { return pg(0.0, r, Vec3{}); };
@@ -229,16 +223,14 @@ int main() {
         const LineIntegral through = line_integral_detailed(F, Vec3{-1.0, 0.0, 0.0}, Vec3{2.0, 0.0, 0.0});
         NT_CHECK(!through.converged);
         NT_CHECK(through.evaluations <= max_evals);
-        // The minimum-piece-width guard (1e-12 of the range) ends the hunt after about
-        // 40 halvings at the singular point: 15 + 30 x 40 = 1215 evaluations, far
-        // fewer than the 5985 the piece limit alone would allow.
+        // The minimum-piece-width guard (1e-12 of the range) stops after about 40 halvings:
+        // 15 + 30 x 40 = 1215 evaluations, far below the 5985 limit.
         NT_CHECK(through.evaluations < 2000);
         NT_CHECK(std::isnan(line_integral(F, Vec3{-1.0, 0.0, 0.0}, Vec3{2.0, 0.0, 0.0})));
         NT_CHECK(std::isnan(line_integral(F, Vec3{0.3, 0.0, 0.0}, Vec3{-0.7, 0.0, 0.0})));
-        // The SYMMETRIC path, center hit at the exact midpoint: F·d is odd about
-        // the center and cancels in K15 and G7 (work error exactly 0); only the
-        // scale integral ∫|F||dr| (even, so it cannot cancel) exposes the
-        // divergence. PointGravity returns {} exactly at its center.
+        // Symmetric path hitting the center at its midpoint: F·d is odd and cancels in K15 and G7
+        // (work error exactly 0); only the even scale integral ∫|F||dr| exposes the divergence.
+        // PointGravity returns {} exactly at its center.
         const LineIntegral sym = line_integral_detailed(F, Vec3{-1.0, 0.0, 0.0}, Vec3{1.0, 0.0, 0.0});
         NT_CHECK(!sym.converged);
         NT_CHECK(sym.evaluations <= max_evals);
@@ -274,7 +266,7 @@ int main() {
         NT_CHECK(std::isnan(circulation(swirl, Vec3{}, Vec3{0.0, 0.0, 1.0}, -2.0)));
     }
 
-    // --- circle_frame normalizes its argument -----------------------------
+    // circle_frame normalizes its argument
     {
         const newton::fields::detail::CircleFrame fr =
             newton::fields::detail::circle_frame(Vec3{0.0, 0.0, 5.0});
@@ -284,7 +276,7 @@ int main() {
         NT_CLOSE_VEC3(cross(fr.u, fr.w), (Vec3{0.0, 0.0, 1.0}), 1e-14);
     }
 
-    // --- bookkeeping ------------------------------------------------------
+    // bookkeeping
     {
         // Evaluation counts are 15 + 30 × (pieces - 1) and never exceed 5985,
         // even for a hopelessly singular integrand.

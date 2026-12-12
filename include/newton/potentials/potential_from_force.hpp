@@ -1,26 +1,6 @@
 #pragma once
-// newton/potentials/potential_from_force.hpp — from a conservative force to
-// its potential energy: U(r) = U_ref - ∫ F·dr (Taylor §4.2, §4.5).
-//
-// Physics: Taylor defines the potential energy of a conservative force as
-// minus the work it does carrying the particle from a fixed reference point
-// r_ref to r:
-//     U(r) = U_ref - ∫_{r_ref}^{r} F(r')·dr'.
-// Path independence (condition (ii) of §4.2) is what makes this a function of
-// r alone. This file turns that definition into code: potential_from_force()
-// builds U for a force you already know is conservative, and find_potential()
-// does the whole chapter-4 job in one call: classify the force, and if a
-// potential exists, hand it back, together with where it is zero.
-//
-// Only differences of U are physical: U_ref is the arbitrary additive
-// constant ("the zero of the potential"). Conventions differ by force:
-// uniform gravity mgy is zero at y = 0, a spring ½k|r|² at r = 0, but
-// gravity and Coulomb are zero at INFINITY, which no finite integral can
-// start from (see the U(∞) = 0 recipe at potential_from_force).
-//
-// C++ note: the potential is returned as a *function object* (a small struct
-// with operator()), the same style as the forces: a value you can pass to
-// analysis::energy_drift, force_from_potential, or call yourself.
+// Potential energy is defined up to an additive constant. Set U(r_ref) = U_ref,
+// then subtract the work done by the force from r_ref to r.
 
 #include <algorithm>
 #include <cmath>
@@ -51,28 +31,10 @@ struct PathWork {
     return {std::clamp(p.x, b.lo.x, b.hi.x), std::clamp(p.y, b.lo.y, b.hi.y), std::clamp(p.z, b.lo.z, b.hi.z)};
 }
 
-/// ∫_a^b F·dr for a field Vec3(const Vec3&), with recovery from the two ways a
-/// straight-line integral goes wrong near a singularity. value is NaN if no path works.
-///
-/// Numerics (research-integration.md Q4): the straight segment is tried first
-/// at rel_tol 1e-12. If it fails to converge, OR converges but is
-/// ill-conditioned (S = ∫|F||dr| more than 1e3 times |W|: the answer is a
-/// small difference of huge numbers, and the quadrature's own error estimate
-/// cannot see the rounding of the sample positions), four DETOURS are tried:
-/// two-segment paths a -> p -> b, with p the midpoint pushed sideways by
-/// 0.25·|b - a| along +u, +w, -u, -w (u, w ⊥ the segment), and, if a region is
-/// given, clamped into it (the box is convex, so both legs then stay inside).
-/// The converged candidate with the smallest S wins. If nothing converged the
-/// value is NaN: never a silently wrong number.
-///
-/// Physics: a detour gives the same work only if F is path-independent on
-/// the region swept by the detour. For a conservative force with a point
-/// singularity (gravity, Coulomb) that holds, because removing a point leaves
-/// 3D space simply connected. Around a singular LINE it does not: detours on
-/// opposite sides of the hole field differ by exactly 2π. So detours are
-/// legitimate only after check_conservative() has cleared the region, and only
-/// inside it: that is why find_potential exists, and why it hands the box to
-/// the potential.
+/// Integrate along a straight segment. If it fails near a singularity, try
+/// up to four two-segment detours. If cancellation makes the straight path
+/// unreliable, choose the converged path with the smallest ∫|F||dr|.
+/// This requires path independence. Return NaN if all paths fail.
 template <class VectorField>
 [[nodiscard]] PathWork work_between_detailed(const VectorField& F, const Vec3& a, const Vec3& b,
                                              const std::optional<Box>& region = std::nullopt) {
@@ -106,50 +68,23 @@ template <class VectorField>
 
 }  // namespace detail
 
-/// A potential energy defined by a line integral of a force from a reference
-/// point: U(r, t) = U_ref - ∫_{r_ref}^{r} F(r', t, v = 0)·dr'.
+/// A potential energy defined by a line integral of a force from a reference point:
+/// U(r, t) = U_ref - ∫_{r_ref}^{r} F(r', t, v = 0)·dr'.
 ///
-/// Physics: Taylor §4.2 (static) and §4.5 (time-dependent: t is held FIXED
-/// during the integral, so each instant has its own U(·, t) with F = -∇U
-/// there). The reference value is imposed at every instant, U(r_ref, t) = U_ref:
-/// that is one particular gauge, because U → U + c(t) leaves the force
-/// unchanged for ANY function c(t). Textbook potentials often use a different
-/// gauge (for a spring whose support moves, ½k|r - s(t)|² differs from this
-/// by ½k|s(t)|²). Consequence: E(t) = T + U(r, t) depends on the gauge, but
-/// the identity E(t) - E(0) = ∫∂U/∂t dt holds in every gauge; compare
-/// differences in one gauge, or check that identity.
-///
-/// Both call forms work: `U(t, r)` for a time-dependent force, and `U(r)`
-/// (t = 0) for a static one. analysis::total_energy/energy_drift pick the
-/// (t, r) form automatically.
-///
-/// C++ note: a struct with operator() is a *function object*. It stores a
-/// copy of the force, so it is self-contained and can outlive the original.
-/// An aggregate with a default for every member (`Force force{}` is only
-/// instantiated if you leave the member out, so lambda forces work too).
-/// `std::optional<Box> region` says "a Box, or nothing" in the type.
-///
-/// Cost: one U evaluation is an adaptive quadrature, 15 force evaluations for
-/// a smooth force, ~1e3-4e3 near a singularity, and up to 9 × 5985 = 53,865 in
-/// the worst case (the straight path plus 4 detours of 2 legs, each capped at
-/// 200 pieces); a hole-field graze measured 13,425. analysis::energy_balance
-/// treats this potential as time-dependent (it always accepts (t, r)), which
-/// costs 4 extra integrals per sample even for a static force: wrap it,
-/// `[&](const Vec3& r) { return U(r); }`, to get the static path.
-/// `operator()` is const: evaluating U changes nothing.
+/// U(t, r) holds t fixed during integration. U(r) uses t = 0.
+/// Adding any c(t) leaves F unchanged. Here U(r_ref, t) = U_ref at every t.
+/// Each call integrates the force. For static fields, passing a wrapper
+/// U(r) to energy_balance() avoids extra integrations for ∂U/∂t.
 template <class Force>
 struct LineIntegralPotential {
     Force  force{};       // the force; any accepted shape (see conservative.hpp)
     Vec3   r_ref{};       // reference point: U(r_ref) = U_ref [m]
     double U_ref{0.0};    // [J]; for a time-dependent force, U(r_ref, t) = U_ref at every t (a gauge choice)
-    /// The region in which the potential was certified (find_potential sets it
-    /// to CheckOptions::region). If set, the detours of the integration are
-    /// clamped into it, so they never leave the tested box. Empty (the
-    /// default of potential_from_force) means "no region": detours are unclamped.
+    /// find_potential() constrains detour waypoints to the tested box.
     std::optional<Box> region{};
 
     /// U(r, t) = U_ref - ∫_{r_ref}^{r} F(r', t, v=0)·dr'  [J]. NaN if no integration
-    /// path converged (a singularity on every path): never a silently wrong number.
+    /// path converged.
     /// @param t time at which the force is frozen [s]
     /// @param r where to evaluate the potential [m]
     [[nodiscard]] double operator()(double t, const Vec3& r) const {
@@ -164,35 +99,13 @@ struct LineIntegralPotential {
     [[nodiscard]] double operator()(const Vec3& r) const { return (*this)(0.0, r); }
 };
 
-/// Builds the potential energy of a force you know is conservative.
+/// Integrate a known path-independent force at fixed time. To test path
+/// independence and validate the reference first, use find_potential().
 ///
-/// Physics: U(r) = U_ref - ∫_{r_ref}^{r} F·dr' (Taylor §4.2), computed along the
-/// straight segment from r_ref to r, detouring around a singular point when
-/// the segment hits one: allowed because removing a point leaves a 3D region
-/// simply connected. This function does NOT check that F is conservative; use
-/// find_potential for that. For a time-dependent force, t is held fixed
-/// during the integral (§4.5), which gives U(r_ref, t) = U_ref at every t.
-///
-/// The default r_ref = origin reproduces the textbook forms mgy, ½k|r|² and
-/// -F·r exactly. But the origin is the singular point of every central force
-/// centered there: U(r) from r_ref = origin is NaN for PointGravity, Coulomb
-/// and friends.
-///
-/// The U(∞) = 0 recipe: gravity, Coulomb, Yukawa, Morse and Lennard-Jones
-/// potentials are conventionally zero at infinity, which a finite integral cannot
-/// start from. Pass any regular r_ref together with U_ref = U_textbook(r_ref),
-/// for example for PointGravity centered at c:
-///     potential_from_force(gravity, r_ref, -GM*m / norm(r_ref - c))
-/// and U then matches -GMm/r inside the box you tested, to ~1e-12 (it is a line
-/// integral, so it is certified only there). For a softened PointGravity, whose
-/// potential is the Plummer form -GMm/sqrt(|r - c|² + ε²), use
-///     U_ref = -GM*m / sqrt(norm2(r_ref - c) + eps*eps).
-///
-/// Reliability: each U evaluation is an adaptive quadrature (15 force
-/// evaluations for a smooth force, ~1.3e4 in a bad graze, at most 53,865). The result is certified only where F is path-independent and
-/// the integration stays inside the region you tested: outside it, a field like
-/// the hole (-y, x, 0)/(x² + y²) gives different U along different paths, by
-/// 2π. Use find_potential, and stay inside its box.
+/// The default U(0) = 0 gives mgy for uniform gravity and ½k|r|² for a spring
+/// with zero rest length anchored at the origin. For unsoftened point gravity,
+/// choose a reference away from the centre. To set U(∞) = 0, use
+/// U_ref = -GM*m / norm(r_ref - center).
 ///
 /// @param F     force, any accepted shape (copied)
 /// @param r_ref reference point [m], where U = U_ref
@@ -204,13 +117,8 @@ template <class Force>
     return LineIntegralPotential<Force>{std::move(F), r_ref, U_ref};
 }
 
-/// What find_potential() returns: the verdict, the potential, and where its
-/// zero is.
-///
-/// C++ note: a class template because the potential stores the force's type.
-/// `U` is meaningful only if has_potential(): for a force with no potential
-/// energy it is still filled in (so the struct is always usable) but its
-/// values mean nothing. `note` is a string literal (or empty): no allocation.
+/// What find_potential() returns: the verdict, the potential, and where its zero is.
+/// `U` is meaningful only if has_potential(); otherwise it is filled in but its values mean nothing.
 template <class Force>
 struct PotentialResult {
     ConservativeReport report{};
@@ -220,7 +128,7 @@ struct PotentialResult {
     bool reference_moved{false};        // true if the default reference was singular and an alternative was picked
     const char* note{""};               // why reference_ok is false, if the verdict allowed a potential
 
-    /// A potential exists AND its reference point works: U can be trusted.
+    /// Both the force and the reference passed the numerical checks.
     [[nodiscard]] bool has_potential() const { return report.has_potential() && reference_ok; }
 };
 
@@ -240,16 +148,8 @@ namespace detail {
     return b.lo.x <= p.x && p.x <= b.hi.x && b.lo.y <= p.y && p.y <= b.hi.y && b.lo.z <= p.z && p.z <= b.hi.z;
 }
 
-/// The off-axis waypoint of the path-independence check for the segment
-/// ref -> corner: the segment's midpoint pushed sideways by 0.3·|corner - ref|
-/// along a direction ⊥ to the segment and generic (the cross product with a
-/// fixed, irrational-looking vector g), clamped into the box.
-///
-/// Why generic: a numerical-gradient potential is wrong inside a core of a few
-/// step lengths around its singularity, by an amount that depends on the
-/// direction. Paths that all approach along the cube's symmetry axes (the
-/// diagonals, the coordinate axes) see the same wrong core, and agree with each
-/// other; a generic detour does not.
+/// Route the second path away from the symmetry axes, where errors
+/// from a numerical gradient near a singularity can cancel.
 [[nodiscard]] inline Vec3 check_waypoint(const Vec3& ref, const Vec3& corner, const Box& b) {
     const Vec3 d = corner - ref;
     const Vec3 g1 = normalized(Vec3{0.37, 0.61, 0.70});
@@ -259,17 +159,8 @@ namespace detail {
     return clamp_to_box(ref + 0.5 * d + (0.3 * norm(d)) * normalized(n), b);
 }
 
-/// True if, at every frozen time, for every corner of the box: the work from
-/// `ref` along the recovered straight path and along an independent detour
-/// both converge and AGREE to 1e-9·max(S).
-///
-/// Physics/numerics: this is a spot check of path independence (condition (ii)
-/// of Taylor §4.2) at the reference. Convergence alone proves little: a finite
-/// F(ref) proves nothing (PointGravity returns {} exactly at its centre, so
-/// F looks fine while the integral that starts there diverges), and a
-/// numerical gradient (force_from_potential) of a singular U is FINITE
-/// near the singularity, so integrals from it converge, to a wrong, direction-
-/// dependent core value. Two different paths to the same corner expose both.
+/// At each sampled time, compare two paths from the reference to each
+/// corner. A finite force at the reference can still give divergent work.
 template <class Force>
 [[nodiscard]] bool reference_is_valid(const Force& F, const Vec3& ref, const std::vector<double>& times,
                                       const std::vector<Vec3>& corners, const Box& box) {
@@ -295,47 +186,13 @@ template <class Force>
 
 }  // namespace detail
 
-/// The headline function: is this force conservative, and if so what is its
-/// potential energy?
+/// Test the force and its reference before building U. Check has_potential()
+/// before evaluating U, and stay within the sampled region and time window.
 ///
-/// Physics: Taylor's chapter-4 question in one call: is this force
-/// conservative (§4.2, §4.4), and if so, what is its potential energy? It runs
-/// check_conservative and, when a potential exists (U(r) for a conservative
-/// force, or U(r, t) for a force that is curl-free at every sampled instant,
-/// §4.5), returns it as a line integral from r_ref. Otherwise the report says
-/// why not. The potential is certified only inside the checked region: outside
-/// it, a field like the hole (-y, x, 0)/(x² + y²) can give different U for
-/// different paths; the returned potential therefore keeps the box and never
-/// lets its detours leave it. Gauge: for a time-dependent force,
-/// U(r_ref, t) = U_ref at every t, an arbitrary choice of the function c(t)
-/// that U → U + c(t) leaves free (see LineIntegralPotential).
-///
-/// The reference point (research-integration.md Q6):
-///  - If you pass no r_ref: the origin when it lies in the box (inclusive), so
-///    that mgy, ½k|r|² and -F·r come out in textbook form; otherwise the box
-///    centre.
-///  - It is then VALIDATED: from it to each of the 8 box corners, at t_min and
-///    (for a time-dependent force) at every time slice, the work along the
-///    straight path and along an independent off-axis detour must both converge
-///    and agree to 1e-9. This catches a singular reference (PointGravity at its
-///    centre) and a reference inside the wrong core of a numerically
-///    differentiated potential (find_potential(force_from_potential(-GMm/r))).
-///  - If validation fails and you did NOT choose r_ref, the point is moved: the
-///    candidates r_ref + ½(corner_j - r_ref), j = 1..8, then the same points
-///    shifted by a generic offset (so that no path to a corner runs through the
-///    old reference) are tried in turn and the first valid one is used;
-///    `reference_moved` is then true and `r_ref_used` tells you where
-///    U = U_ref actually is. Shift U yourself with U_ref if you need a textbook zero.
-///  - A r_ref you chose is NEVER moved. If it is outside the box, or fails
-///    validation, `reference_ok` is false and `note` / describe(result) say why.
-///    Choose a regular point inside the box.
-///  - If the verdict has no potential, validation is skipped (`reference_ok`
-///    stays false).
-///
-/// C++ note: `std::optional<Vec3>` says "a Vec3, or nothing" in the type. It
-/// replaces a sentinel such as "{0,0,0} means unset", which would make the
-/// origin impossible to request. Test it with has_value(), read it with
-/// value() / value_or(default). std::nullopt is the empty one.
+/// The default reference is the origin if inside the box, otherwise its centre.
+/// If that fails the corner checks, try points toward the corners. The result
+/// records the actual reference in r_ref_used. An explicit reference stays
+/// fixed, and note explains any validation failure.
 ///
 /// @param F      force, any accepted shape (copied into the result)
 /// @param opt    region [m], time window [s], tolerances (see CheckOptions)
@@ -359,7 +216,7 @@ template <class Force>
     Vec3 used = ref;
     if (report.has_potential()) {
         if (!detail::inside_box(ref, box)) {
-            note = "the reference point is outside the tested box, where U is not certified";
+            note = "the reference point is outside the tested box";
         } else {
             // t_min always, then every golden-ratio slice for a time-dependent force.
             std::vector<double> times{opt.t_min};
@@ -398,8 +255,7 @@ template <class Force>
     return PotentialResult<Force>{report, std::move(U), used, ok, moved, note};
 }
 
-/// describe() for a PotentialResult: the verdict, then what happened to the
-/// reference point.
+/// describe() for a PotentialResult: the verdict, then what happened to the reference point.
 ///
 /// @param r a result from find_potential
 template <class Force>

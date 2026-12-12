@@ -1,28 +1,14 @@
 #pragma once
-// newton/fields/line_integral.hpp — adaptive numerical line integrals ∫ F·dr
-// along segments, polylines and circles, plus the circulation ∮ F·dr.
+// newton/fields/line_integral.hpp — adaptive numerical line integrals ∫ F·dr along segments,
+// polylines and circles, plus the circulation ∮ F·dr.
 //
-// Physics: the work a force does along a path C is W = ∫_C F·dr (Taylor
-// §4.1). Taylor's second condition for a conservative force (§4.2) is that W
-// between two points does not depend on the path, i.e. that the circulation
-// ∮ F·dr around every closed loop is zero. This file turns both statements
-// into numbers you can compute for ANY force field you can write as a
-// function, however messy, with no closed-form integral needed.
+// Work along a path C is W = ∫_C F·dr. A force is conservative when W between two points is
+// path-independent, i.e. when ∮ F·dr = 0 around every closed loop. These routines compute both
+// for any field given as a callable Vec3 F(const Vec3& r) [N]. A Force F(t, r, v) becomes a
+// field by freezing t and v: [&](const Vec3& r) { return force(t, r, Vec3{}); }
 //
-// A *vector field* is any callable   Vec3 F(const Vec3& r)   [N, say].
-// Fields here depend on position only. A library Force F(t, r, v) becomes a
-// field by freezing t and v inside a lambda:
-//     [&](const Vec3& r) { return force(t, r, Vec3{}); }
-//
-// Numerical method: global adaptive Gauss-Kronrod quadrature (G7-K15), the
-// QUADPACK "QAG" strategy. See detail::integrate_adaptive for the algorithm
-// and for why it is "global" rather than recursive.
-//
-// C++ note: everything public is a function template over the callable's
-// type, so a lambda is called directly (and can be inlined) with no
-// std::function overhead. None of these functions is `noexcept`: they call
-// user code, and user code may throw. This header does not include (or need)
-// derivatives.hpp: the two fields/ headers are independent.
+// Method: global adaptive Gauss-Kronrod quadrature (G7-K15, the QUADPACK "QAG" strategy);
+// see detail::integrate_adaptive.
 
 #include <cmath>
 #include <cstddef>
@@ -35,16 +21,8 @@
 
 namespace newton::fields {
 
-/// The result of one adaptive line integral.
-///
-/// C++ note: a numerical integral can fail in ways a plain `double` return
-/// cannot express (a singularity on the path, a budget that ran out). Rather
-/// than throw, or silently return a wrong number, the routine returns this
-/// small aggregate: the answer, how much to trust it, and a `converged`
-/// flag. Check `converged` (or use the plain-double overloads, which turn a
-/// failure into NaN so it cannot be mistaken for a result). Every member has
-/// a default initializer so `LineIntegral{}` is a well-defined "failed, zero"
-/// value.
+/// The result of one adaptive line integral. Check `converged`; the plain-double overloads
+/// return NaN on failure instead.
 struct LineIntegral {
     double value{0.0};        // ∫ F·dr [J if F is a force]; NaN if F was non-finite on the path
     double error{0.0};        // estimated absolute error, |K15 - G7| summed over pieces [same unit]
@@ -55,23 +33,15 @@ struct LineIntegral {
 
 namespace detail {
 
-// ---- Gauss-Kronrod constants (QUADPACK qk15) -----------------------------
+// Gauss-Kronrod constants (QUADPACK qk15).
 //
-// C++ note: namespace-scope `inline constexpr` arrays are the C++17 way to
-// have one shared table in a header: `constexpr` makes them compile-time
-// constants and `inline` guarantees a single definition program-wide, even
-// though many .cpp files include this header (see core/constants.hpp).
+// An n-point Gauss rule integrates polynomials up to degree 2n-1 exactly. The Kronrod extension
+// adds n+1 points so the 2n+1 points still contain the Gauss points. With n = 7, 15 field
+// evaluations give K15 (exact to degree 23) and G7 (degree 13); their difference is a free
+// error estimate.
 //
-// Physics/numerics: Gauss-Legendre with n points integrates polynomials up to
-// degree 2n-1 exactly. A Gauss-Kronrod pair adds n+1 extra points to an
-// n-point Gauss rule so that ALL 2n+1 points integrate degree 3n+1 exactly (3n+2 when n is odd)
-// while still containing the Gauss points. With n = 7: 15 field evaluations
-// give two answers, K15 (exact for polynomials up to degree 23, i.e. 3n+2 for odd n) and G7 (degree 13), and
-// their difference is a free error estimate.
-//
-// These are the nodes on [-1, 1], positive half only (the rule is symmetric
-// about 0). kGkNodes[7] = 0 is the centre. The odd-indexed nodes [1], [3],
-// [5] are also the 7-point Gauss nodes (with the centre, node [7]).
+// Nodes on [-1, 1], positive half only (symmetric about 0); kGkNodes[7] = 0 is the centre.
+// Nodes [1], [3], [5] and the centre [7] are also the 7-point Gauss nodes.
 inline constexpr double kGkNodes[8] = {
     0.991455371120812639206854697526329, 0.949107912342758524526189684047851,
     0.864864423359769072789712788640926, 0.741531185599394439863864773280788,
@@ -88,26 +58,16 @@ inline constexpr double kGaussWeights[4] = {
     0.129484966168869693270611432679082, 0.279705391489276667901467771423780,
     0.381830050505118944950369775488975, 0.417959183673469387755102040816327};
 
-// ---- limits ---------------------------------------------------------------
 // At most this many pieces: 15 + 30 * (200 - 1) = 5985 field evaluations.
 inline constexpr int kMaxPieces = 200;
-// A piece narrower than this fraction of the whole parameter range "is a
-// point": splitting it further cannot help (see integrate_adaptive).
+// A piece narrower than this fraction of the parameter range is treated as a point.
 inline constexpr double kMinPieceFraction = 1e-12;
-// The integral of |F||dr| must itself be resolved to this fraction of S before
-// we declare convergence. Why: the work integrand F·dr is often ODD about a
-// singular point (gravity's F·d changes sign through the center), and an odd
-// divergence cancels exactly in both K15 and G7, so the work error estimate
-// alone can read 0 for a divergent integral. |F||dr| is EVEN (never negative),
-// cannot cancel, and so exposes the divergence.
-// Trade-off, stated honestly: this is not free. |F||dr| can have a kink even
-// on a perfectly smooth path (a spring segment through its anchor has |F| = k|x|,
-// a V), and K15 - G7 then exceeds 1e-6 S on the first piece, so such a path
-// needs extra splits. Measured: a segment that crosses a spring's anchor takes
-// 45-105 evaluations instead of 15, and a spring with a natural length (|F| has
-// a kink wherever the spring is relaxed) up to ~600. Results stay accurate;
-// only the cost rises. We accept that, because it is exactly what makes a
-// symmetric path through a singularity report failure instead of a principal value.
+// The integral of |F||dr| must be resolved to this fraction of S before convergence is declared.
+// The work integrand F·dr is often odd about a singular point (gravity through its centre), and an
+// odd divergence cancels exactly in K15 and G7, so the work error alone can read 0. |F||dr| is
+// even, cannot cancel, and exposes the divergence. Cost: |F||dr| can have a kink on a smooth path
+// (a segment through a spring's anchor takes 45-105 evaluations instead of 15; a spring with a
+// natural length up to ~600). Results stay accurate; only the cost rises.
 inline constexpr double kScaleErrorTol = 1e-6;
 
 /// What a path integrand returns at parameter s: F·(dr/ds) and |F||dr/ds|.
@@ -156,43 +116,26 @@ template <class Integrand>
 
 /// Global adaptive Gauss-Kronrod quadrature of a path integrand over [a, b].
 ///
-/// Algorithm: start with one piece. Add up the pieces' errors; if the total is
-/// small enough, stop. Otherwise split the ONE piece with the largest error
-/// into two halves and repeat. "Small enough" means
-///     error <= max(rel_tol * |value|, scale_tol * scale)
-/// The first term is the usual relative goal. The second is a roundoff floor:
-/// when the true answer is 0 (a conservative loop) or tiny compared with the
-/// integrand's size, no routine can reach a purely relative goal, because the
-/// positive and negative contributions cancel to within ε·S (S = ∫|F||dr|),
-/// so we accept an error of a few times 1e-14·S instead.
-///
-/// C++ note: "global" adaptivity beats the classic recursive "split every
-/// piece, halve the tolerance" scheme. With recursion, once the per-piece
-/// tolerance falls below roundoff, every piece near a singularity fails and
-/// BOTH its children recurse: we measured 24-44 million evaluations on a
-/// path ending near a point mass before adding a budget. Here work is spent
-/// only where the error actually is, and the piece budget (kMaxPieces) caps
-/// the total cost.
+/// Start with one piece; if the summed error is small enough, stop, else split the single piece
+/// with the largest error in two and repeat. "Small enough" means
+///     error <= max(rel_tol * |value|, scale_tol * scale).
+/// The second term is a roundoff floor: when the true answer is 0 (a conservative loop) or tiny
+/// next to S = ∫|F||dr|, contributions cancel to within ε·S, so a purely relative goal is
+/// unreachable. Global splitting spends work only where the error is; the piece budget
+/// (kMaxPieces) caps the cost, where a recursive scheme ran to tens of millions of evaluations
+/// near a point mass.
 ///
 /// Failure modes, all reported as converged = false:
 ///  - the integrand was NaN or infinite anywhere sampled (value = NaN);
 ///  - the piece limit was reached;
-///  - the worst piece is narrower than kMinPieceFraction * (b - a): further
-///    splitting only chases a singularity (the "pieces collapsed" case).
+///  - the worst piece is narrower than kMinPieceFraction * (b - a): further splitting only
+///    chases a singularity.
 ///
-/// Convergence also requires the |F||dr| integral to be resolved (its own
-/// |K15 - G7| summed over pieces <= kScaleErrorTol * S). This closes a trap: a
-/// divergent integrand that is exactly antisymmetric about a quadrature node,
-/// such as PointGravity along a segment through its center at the exact
-/// midpoint, cancels in K15 and G7 alike, so the work error estimate is 0 and
-/// the integral would "converge" to its principal value. |F||dr| is even about
-/// the singularity, cannot cancel, and keeps the pieces splitting until the
-/// minimum width ends the hunt with converged = false. While the work error is
-/// already acceptable, the piece with the largest |F||dr| error is split next.
-/// Cost: this check can add evaluations even on smooth paths when |F||dr| has
-/// a kink (a spring segment through its anchor: 45-105 evaluations instead of
-/// 15, up to ~600 for a spring with a natural length); see
-/// kScaleErrorTol.
+/// Convergence also requires |K15 - G7| of the |F||dr| integral, summed over pieces, to be
+/// <= kScaleErrorTol * S. Otherwise a divergent integrand exactly antisymmetric about a node
+/// (PointGravity through its centre at the exact midpoint) would cancel in both rules and
+/// "converge" to a principal value. While the work error is already acceptable, the piece with
+/// the largest |F||dr| error is split next.
 template <class Integrand>
 [[nodiscard]] LineIntegral integrate_adaptive(Integrand&& f, double a, double b, double rel_tol,
                                               double scale_tol) {
@@ -242,17 +185,14 @@ template <class Integrand>
     }
 }
 
-/// Orthonormal (u, w) perpendicular to the unit normal n with u × w = n, so
-/// that θ ↦ cos θ u + sin θ w runs counterclockwise seen from the tip of n
-/// (the right-hand rule).
+/// Orthonormal (u, w) perpendicular to the unit normal n with u × w = n, so that
+/// θ ↦ cos θ u + sin θ w runs counterclockwise seen from the tip of n (right-hand rule).
 struct CircleFrame {
     Vec3 u{}, w{};
 };
 
-/// Build the frame for any nonzero normal (it is normalized here, so a
-/// non-unit n is fine). u comes from crossing n with the
-/// coordinate axis it is LEAST aligned with, so the cross product is never
-/// small (a fixed axis would break down when n is parallel to it).
+/// Build the frame for any nonzero normal (normalized here). u comes from crossing n with the
+/// coordinate axis it is least aligned with, so the cross product is never small.
 [[nodiscard]] inline CircleFrame circle_frame(const Vec3& normal) {
     const Vec3 n = normalized(normal);
     const double ax = std::fabs(n.x), ay = std::fabs(n.y), az = std::fabs(n.z);
@@ -266,25 +206,10 @@ struct CircleFrame {
 
 /// ∫ F·dr along the straight segment a → b, with full diagnostics.
 ///
-/// Physics: the work done by F along a path C from r₁ to r₂ is W = ∫_C F·dr
-/// (Taylor §4.1). When F is the net force, the work-KE theorem says W = ΔT.
-/// In general W depends on the path. Condition (ii) of §4.2 says a force is
-/// conservative exactly when it does not, so comparing two polylines with the
-/// same endpoints is the direct numerical test of path independence. This
-/// integrates a field F(r) along straight segments. For a force that depends
-/// on v (drag), the work depends on how fast the path is traversed, not just
-/// on its shape: use analysis::work_done on a trajectory instead.
-///
-/// The segment is parametrized r(s) = a + s (b - a), s ∈ [0, 1], so
-/// ∫ F·dr = ∫₀¹ F(r(s)) · (b - a) ds, which is a one-dimensional integral.
-///
-/// C++ note: `VectorField&&` is a forwarding reference: it accepts lambdas,
-/// function objects and function pointers, temporary or not, without copying
-/// (we only call F, never move from it). The static_assert turns the wall of
-/// template errors you would get from a wrong callable into one sentence.
-/// The result is a struct, not a bare double, so a failed integral (for
-/// instance a path through PointGravity's center, where F is infinite)
-/// cannot be mistaken for an answer.
+/// Parametrized r(s) = a + s (b - a), s ∈ [0, 1], so ∫ F·dr = ∫₀¹ F(r(s)) · (b - a) ds. W is
+/// path-dependent in general; comparing two polylines with the same endpoints tests path
+/// independence numerically. For a force that depends on v (drag) the work depends on how fast
+/// the path is traversed, so use analysis::work_done on a trajectory instead.
 ///
 /// @param F         vector field Vec3 F(const Vec3& r) [N]
 /// @param a         start point [m]
@@ -308,8 +233,7 @@ template <class VectorField>
 }
 
 /// ∫ F·dr along the straight segment a → b, as a plain number [J].
-/// Returns NaN if the integral did not converge (see line_integral_detailed),
-/// so a failure can never pass for a result.
+/// Returns NaN if the integral did not converge (see line_integral_detailed).
 /// @param F vector field Vec3 F(const Vec3& r) [N]
 /// @param a start point [m]
 /// @param b end point [m]
@@ -319,17 +243,13 @@ template <class VectorField>
     return r.converged ? r.value : std::numeric_limits<double>::quiet_NaN();
 }
 
-/// ∫ F·dr along the polyline path[0] → path[1] → ... (the sum of its
-/// straight segments), as a plain number [J].
+/// ∫ F·dr along the polyline path[0] → path[1] → ... (the sum of its straight segments) [J].
 ///
-/// Physics: any path can be approximated by a polyline, and work is additive
-/// over the pieces of a path. Two polylines with the same endpoints give the
-/// same number for a conservative F (Taylor §4.2 condition ii); for the swirl
-/// (-y, x, 0) from (1,0,0) to (0,1,0), the direct segment gives 1 J, while
-/// the corner route through (1,1,0) gives 2 J.
+/// Work is additive over the pieces of a path. Two polylines with the same endpoints give the same
+/// number for a conservative F; for the swirl (-y, x, 0) from (1,0,0) to (0,1,0), the direct
+/// segment gives 1 J, the corner route through (1,1,0) gives 2 J.
 ///
-/// Returns NaN if any segment fails to converge, and 0 for fewer than two
-/// points (no segments, no work).
+/// Returns NaN if any segment fails to converge, and 0 for fewer than two points.
 /// @param F    vector field Vec3 F(const Vec3& r) [N]
 /// @param path corner points in order [m]
 template <class VectorField>
@@ -345,29 +265,15 @@ template <class VectorField>
 
 /// Circulation ∮ F·dr once around a circle, with full diagnostics.
 ///
-/// Physics: the circulation is the net work F does on a particle carried once
-/// around a closed loop. A conservative force does zero work around every
-/// closed loop, which is just condition (ii) of §4.2 restated, and by Stokes'
-/// theorem ∮F·dr = ∫(∇×F)·n̂ dA over any surface spanning the loop (§4.4):
-/// that is how the library's conservative-force classifier uses small loops
-/// to look for curl. A nonzero circulation around a loop on which the curl is
-/// zero means the loop encircles a "hole": a line where F is singular, like
-/// the magnetic field around a current-carrying wire, whose circulation is
-/// μ₀I (Ampère's law) although its curl is zero everywhere off the wire. For
-/// the hole field (-y, x, 0)/(x² + y²) the circulation around the z axis is
-/// exactly 2π; for the swirl (-y, x, 0) a circle of radius R gives 2πR².
+/// Stokes' theorem relates circulation to the flux of curl through a
+/// spanning surface where the field is smooth. For a circle of radius R
+/// around +z, (-y, x, 0) gives 2πR². The field (-y, x, 0)/(x² + y²) gives
+/// 2π despite zero curl away from the singular axis.
 ///
-/// The circle is traversed counterclockwise when seen from the tip of
-/// `normal` (the right-hand rule: curl the fingers of your right hand along
-/// the loop and your thumb points along `normal`). Flipping the normal flips
-/// the sign of the result.
-///
-/// C++ note: the circle is r(θ) = center + R (cos θ u + sin θ w) with
-/// (u, w, n̂) a right-handed orthonormal frame built by detail::circle_frame,
-/// then integrated over θ ∈ [0, 2π] by the same adaptive routine as a segment.
-/// A zero (or non-finite) normal or a radius that is not positive and finite
-/// does not describe a circle: the result is `converged = false` with zero
-/// evaluations, rather than a quiet wrong answer.
+/// The circle r(θ) = center + R (cos θ u + sin θ w) is traversed counterclockwise seen from the
+/// tip of `normal` (right-hand rule); flipping the normal flips the sign. A zero or non-finite
+/// normal, or a radius that is not positive and finite, gives `converged = false` with zero
+/// evaluations.
 ///
 /// @param F         vector field Vec3 F(const Vec3& r) [N]
 /// @param center    center of the circle [m]
@@ -396,8 +302,8 @@ template <class VectorField>
     return detail::integrate_adaptive(integrand, 0.0, 2.0 * constants::pi, rel_tol, scale_tol);
 }
 
-/// Circulation ∮ F·dr around a circle as a plain number [J]; NaN if the
-/// integral did not converge or the circle is invalid (see circulation_detailed).
+/// Circulation ∮ F·dr around a circle as a plain number [J]; NaN if the integral did not
+/// converge or the circle is invalid (see circulation_detailed).
 /// @param F      vector field Vec3 F(const Vec3& r) [N]
 /// @param center center of the circle [m]
 /// @param normal normal to the circle's plane, right-hand rule gives the direction of travel
