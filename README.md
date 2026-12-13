@@ -4,6 +4,32 @@
 
 I wanted to learn how to design a C++ library, use my own headers in other projects and codespaces, and automate builds and tests with a Makefile and a Bash script. The physics gave me a way to practice object-oriented programming. A `Particle` holds the initial conditions, each force object represents a physical law, and a `Trajectory` records the motion. I can change the forces or the numerical method and compare the result with an equation I worked out in class.
 
+## Copy Newton into your C++ project
+
+Copy the entire [`include/newton/`](include/newton/) folder into your project’s `include/` directory. Keep the subfolders together so Newton’s headers can find each other. No separate build or linking step is required.
+
+From the root of this repository, replace `../my-project` with the path to your C++ project and run
+
+```sh
+mkdir -p ../my-project/include
+cp -R include/newton ../my-project/include/
+```
+
+You should now have `my-project/include/newton/newton.hpp`. Add this line to your `main.cpp` or use the [complete example below](#use-newton-in-another-project).
+
+```cpp
+#include <newton/newton.hpp>
+```
+
+From your project’s root, compile with the parent of `newton/` on the include path.
+
+```sh
+c++ -std=c++17 -Iinclude main.cpp -o flight
+./flight
+```
+
+To share one copy across projects, run `make install PREFIX="$HOME/.local"` from this repository and compile with `-I"$HOME/.local/include"`. Use `make uninstall PREFIX="$HOME/.local"` to remove that copy.
+
 ## Build and run
 
 The library uses only the C++ standard library. From the repository root, use a C++17 compiler and Make.
@@ -29,9 +55,7 @@ Set `CXX` to choose a compiler, for example `make CXX=clang++ check` or `CXX=g++
 
 ## Use Newton in another project
 
-Include [newton/newton.hpp](include/newton/newton.hpp) for the whole library or an individual header such as `<newton/forces/spring.hpp>`. Point the compiler at the directory **containing** `newton/`. There is no separate library to link.
-
-Save this as `main.cpp` in a project alongside `newtonian-library/`. It compares the range of a baseball in a vacuum with its range under quadratic air resistance.
+Save this as `main.cpp` in your project and compile it with the [commands above](#copy-newton-into-your-c-project). It compares the range of a baseball in a vacuum with its range under quadratic air resistance.
 
 ```cpp
 #include <cmath>
@@ -55,12 +79,9 @@ int main() {
 }
 ```
 
-```sh
-c++ -std=c++17 -I../newtonian-library/include main.cpp -o flight
-./flight
-```
+Expected output is `Vacuum 91.77 m, with drag 59.14 m`.
 
-Expected output is `Vacuum 91.77 m, with drag 59.14 m`. From the library root, use `-Iinclude` instead. To install a copy of the headers, run `make install PREFIX="$HOME/.local"` from the library root and compile with `-I"$HOME/.local/include"`. The matching `make uninstall PREFIX="$HOME/.local"` removes that copy.
+If your project sits alongside `newtonian-library/`, you can also use the repository’s headers directly with `-I../newtonian-library/include`. This picks up edits to Newton the next time you compile.
 
 ## How a simulation works
 
